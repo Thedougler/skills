@@ -21,6 +21,9 @@
 #   SKILLS_KEEP_FILE    skill names to move in, one per line, # comments ok
 #                       (default: <repo>/audit/keep.txt)
 #   DRY_RUN=1           print what would happen, change nothing
+#
+# Don't run `npx skills add Thedougler/skills -g` on a machine set up with this
+# script: it replaces the links with copies.
 set -euo pipefail
 
 REPO_URL="${SKILLS_REPO_URL:-https://github.com/Thedougler/skills.git}"
