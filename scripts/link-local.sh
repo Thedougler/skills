@@ -4,8 +4,9 @@
 # What it does:
 #   1. Clones github.com/Thedougler/skills (if needed) and fast-forwards it.
 #   2. Backs up ~/.agents/skills to a tarball before touching anything.
-#   3. Moves each skill you made yourself from ~/.agents/skills into the repo's
-#      skills/ folder and leaves a symlink in its place.
+#   3. Moves each skill named on the audit keep list (audit/keep.txt in the
+#      repo) from ~/.agents/skills into the repo's skills/ folder and leaves a
+#      symlink in its place. With no keep list, it moves nothing.
 #   4. Links every skill in the repo back into ~/.agents/skills.
 #
 # What it never does:
@@ -17,6 +18,8 @@
 #   SKILLS_REPO_DIR     where the clone lives     (default: ~/.agents/skills-repo)
 #   AGENTS_SKILLS_DIR   your global skills folder (default: ~/.agents/skills)
 #   SKILLS_REPO_URL     clone URL                 (default: https://github.com/Thedougler/skills.git)
+#   SKILLS_KEEP_FILE    skill names to move in, one per line, # comments ok
+#                       (default: <repo>/audit/keep.txt)
 #   DRY_RUN=1           print what would happen, change nothing
 set -euo pipefail
 
@@ -54,6 +57,14 @@ else
   run git clone --quiet "$REPO_URL" "$REPO_DIR"
 fi
 REPO_SKILLS="$REPO_DIR/skills"
+KEEP_FILE="${SKILLS_KEEP_FILE:-$REPO_DIR/audit/keep.txt}"
+KEEP=""
+if [ -f "$KEEP_FILE" ]; then
+  KEEP="$(sed -e 's/#.*//' -e 's/[[:space:]]//g' "$KEEP_FILE" | grep -v '^$' || true)"
+else
+  say "No keep list at $KEEP_FILE, so no skills will be moved into the repo (audit first)."
+fi
+on_keep_list() { printf '%s\n' "$KEEP" | grep -qxF "$1"; }
 run mkdir -p "$REPO_SKILLS" "$SKILLS_DIR"
 
 # --- 2. Back up ---------------------------------------------------------------
@@ -120,6 +131,10 @@ for path in "$SKILLS_DIR"/*; do
     continue
   fi
 
+  if ! on_keep_list "$name"; then
+    kept+=("$name (not on the audit keep list)")
+    continue
+  fi
   run mv "$path" "$dest"
   run ln -s "$dest" "$path"
   moved+=("$name")

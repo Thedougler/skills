@@ -27,40 +27,37 @@ npx skills add Thedougler/skills -g -s '*' -y   # also picks up skills added sin
 
 ## Set up a machine where you write skills (live link)
 
-On a machine where you create or edit skills, make `~/.agents/skills` and this
-repo the same thing, so an edit is a commit away from every other machine:
+> **Audit first.** Nothing moves into this repo until the skills audit in
+> [#1](https://github.com/Thedougler/skills/issues/1) has produced
+> `audit/keep.txt`. Vendor skills and junk don't go in. Automatic syncing is
+> [#2](https://github.com/Thedougler/skills/issues/2), which waits on #1.
 
-```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/Thedougler/skills/main/scripts/link-local.sh)
-```
-
-The script:
+On a machine where you create or edit skills, `scripts/link-local.sh` makes
+`~/.agents/skills` and this repo the same thing:
 
 1. clones this repo to `~/.agents/skills-repo` (or pulls it if it's there),
 2. backs up `~/.agents/skills` to `~/.agents/skills-backup-<date>.tar.gz`,
-3. moves each skill you made yourself into the repo's `skills/` folder and
-   leaves a symlink in its place,
+3. moves **only the skills named in `audit/keep.txt`** into the repo's
+   `skills/` folder and leaves a symlink in each one's place (with no keep
+   list it moves nothing),
 4. links every skill from the repo into `~/.agents/skills`.
 
-It never deletes or overwrites a skill and never pushes. Skills that
-`npx skills add` installed from other repos are left where they are (they're
-listed in `~/.agents/.skill-lock.json`). If a local skill and the repo's copy
-differ, it leaves both and tells you. It's safe to run again. Preview first
-with `DRY_RUN=1`, and change the paths with `SKILLS_REPO_DIR` and
-`AGENTS_SKILLS_DIR`.
-
-Then publish:
-
 ```bash
-cd ~/.agents/skills-repo
-git add skills && git commit -m "Add my skills" && git push
+DRY_RUN=1 bash <(curl -fsSL https://raw.githubusercontent.com/Thedougler/skills/main/scripts/link-local.sh)
 ```
 
-Day to day on that machine: edit the skill (the symlink points into the
-repo), then `git commit` and `git push`. Run `git pull` there, or the script
-again, to pick up changes made elsewhere. Don't also run
-`npx skills add Thedougler/skills -g` on a live-link machine: it would replace
-the links with copies.
+Drop `DRY_RUN=1` to run it for real. It never deletes or overwrites a skill
+and never pushes. Skills that `npx skills add` installed from other repos
+(listed in `~/.agents/.skill-lock.json`) and skills not on the keep list stay
+where they are. If a local skill and the repo's copy differ, it leaves both and
+tells you. It's safe to run again. Change the paths with `SKILLS_REPO_DIR`,
+`AGENTS_SKILLS_DIR` and `SKILLS_KEEP_FILE`.
+
+Don't also run `npx skills add Thedougler/skills -g` on a live-link machine:
+it would replace the links with copies.
+
+To add a new skill later: put it in `skills/`, add its name to
+`audit/keep.txt`, commit and push.
 
 ## Adding a skill
 
