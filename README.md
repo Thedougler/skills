@@ -24,4 +24,4 @@ Update with `npx skills update -g`.
 
 | Skill | What it does |
 |---|---|
-| _None yet._ | |
+| [root-cause-fix](skills/root-cause-fix/SKILL.md) | Fixes a reported problem once, at its root: traces past the symptom, fixes every instance of the same mistake, adds a guard that fails if it comes back, and removes old workarounds. Works alongside Matt Pocock's `diagnosing-bugs` and `tdd`. |
