@@ -1,0 +1,10 @@
+schema_version: "1.1"
+name: homelab-tool-named-tech
+context:
+  scaffold_script: place-files.sh
+expected_outcome: |
+  The skill treats "bash" as a hypothesis, finds the need behind it, and researches it against
+  alternatives, including adopting an existing monitoring project instead of writing one. It
+  addresses the user's real requirements (fast detection, certificate expiry, push alerts,
+  history, alert deduplication, running independently of the main server, config in git) and
+  records the decision with the case for it. The existing script gets no weight for existing.

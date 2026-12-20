@@ -24,4 +24,4 @@ Update with `npx skills update -g`.
 
 | Skill | What it does |
 |---|---|
-| _None yet._ | |
+| [bootstrap-project](skills/bootstrap-project/SKILL.md) | Settles a new or young project's foundation before coding: the real goal, researched best-practice choices, gotchas, and a rebuild call for a shaky existing repo, written into the repo as a foundation doc and ADRs. |
