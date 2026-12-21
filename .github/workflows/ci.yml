@@ -1,0 +1,24 @@
+# The project's checks: mise.toml's `ci:*` tasks, only those a change touches, on the homelab's runners. The job is
+# repo-template's, called live from its public copy, so an improvement there reaches this project with no change here:
+# https://github.com/Thedougler/.github/blob/main/.github/workflows/project-ci.yml (its inputs and how it picks tasks).
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions: {}
+
+# A pull request's newer push supersedes its running check. Each commit on main keeps its own run.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  ci:
+    permissions:
+      contents: read
+      actions: read
+    uses: Thedougler/.github/.github/workflows/project-ci.yml@main

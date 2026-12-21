@@ -39,8 +39,11 @@ digits and hyphens) that matches its folder and is unique, and a
 `description`.
 A skill folder that is a symlink inside `skills/` is checked like a real one,
 and a symlink that points nowhere is an error (`broken symlink`).
-Run it from the repo root before you push a skill change; CI runs the same
-check. `node --test scripts/` runs the validator's own tests.
+Run it from the repo root before you push a skill change.
+
+`mise run ci` runs every check CI runs: the validator, its own tests, the
+`npx skills` listing, and a secret scan. Each check is a `ci:<name>` task in
+`mise.toml`, and CI runs only the ones a change touches.
 
 ## Skills
 
