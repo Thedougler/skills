@@ -37,10 +37,10 @@ replaces the links with copies.
 `npx skills add` needs it: YAML frontmatter with a `name` (lowercase letters,
 digits and hyphens) that matches its folder and is unique, and a
 `description`.
-It checks real folders only: a skill folder that is a symlink inside `skills/`
-is skipped, so its pass says nothing about a linked skill.
+A skill folder that is a symlink inside `skills/` is checked like a real one,
+and a symlink that points nowhere is an error (`broken symlink`).
 Run it from the repo root before you push a skill change; CI runs the same
-check.
+check. `node --test scripts/` runs the validator's own tests.
 
 ## Skills
 

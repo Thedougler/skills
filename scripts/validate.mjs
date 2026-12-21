@@ -2,7 +2,7 @@
 // Checks every skills/<name>/SKILL.md against what `npx skills add` needs:
 // YAML frontmatter with `name` (lowercase letters, digits, hyphens) and
 // `description`, a name that matches its folder, and no duplicate names.
-import { readdirSync, readFileSync, existsSync, lstatSync } from "node:fs";
+import { readdirSync, readFileSync, existsSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 const root = new URL("..", import.meta.url).pathname;
@@ -11,9 +11,14 @@ const errors = [];
 const seen = new Map();
 let count = 0;
 
-const dirs = existsSync(skillsDir)
-  ? readdirSync(skillsDir).filter((d) => !d.startsWith(".") && lstatSync(join(skillsDir, d)).isDirectory())
-  : [];
+// statSync follows symlinks, so a linked skill folder is checked like a real one.
+const dirs = [];
+for (const d of existsSync(skillsDir) ? readdirSync(skillsDir) : []) {
+  if (d.startsWith(".")) continue;
+  const stat = statSync(join(skillsDir, d), { throwIfNoEntry: false });
+  if (!stat) errors.push(`skills/${d}: broken symlink`);
+  else if (stat.isDirectory()) dirs.push(d);
+}
 
 for (const dir of dirs) {
   const file = join(skillsDir, dir, "SKILL.md");
