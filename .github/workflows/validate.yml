@@ -25,6 +25,9 @@ jobs:
       - name: Check SKILL.md frontmatter
         run: node scripts/validate.mjs
 
+      - name: Test the validator
+        run: node --test scripts/
+
       - name: Check that npx skills can install every skill
         run: |
           if ! ls skills/*/SKILL.md >/dev/null 2>&1; then
