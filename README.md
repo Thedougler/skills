@@ -20,6 +20,15 @@ npx skills add Thedougler/skills -g -s <skill-name> -y
 
 Update with `npx skills update -g`.
 
+## Editing the skills on your own machine
+
+`scripts/link-local.sh` makes `~/.agents/skills` and a clone of this repo the
+same thing: it backs up `~/.agents/skills`, moves the skills named in
+`audit/keep.txt` into the clone and links every skill in the clone back, so an
+edit in either place is a change in the repo. Its header lists what it never does. `DRY_RUN=1` prints what it would
+do. On a machine set up this way, update with `git pull` in the clone rather
+than `npx skills add`, which replaces the links with copies.
+
 ## Skills
 
 | Skill | What it does |
