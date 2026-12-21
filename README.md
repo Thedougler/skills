@@ -39,6 +39,8 @@ digits and hyphens) that matches its folder and is unique, and a
 `description`.
 It checks real folders only: a skill folder that is a symlink inside `skills/`
 is skipped, so its pass says nothing about a linked skill.
+Run it from the repo root before you push a skill change; CI runs the same
+check.
 
 ## Skills
 
