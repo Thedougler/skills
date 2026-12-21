@@ -6,7 +6,7 @@
 min_version = "2026.12.14"
 
 [tools]
-node = "26.15.0"
+node = "26.15.1"
 gitleaks = "8.28.0"
 
 [tasks.ci]
