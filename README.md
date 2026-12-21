@@ -47,5 +47,6 @@ check.
 | Skill | What it does |
 |---|---|
 | [bootstrap-project](skills/bootstrap-project/SKILL.md) | Settles a new or young project's foundation before coding: the real goal, researched best-practice choices, gotchas, and a rebuild call for a shaky existing repo, written into the repo as a foundation doc and ADRs. |
+| [ci-events](skills/ci-events/SKILL.md) | Watches GitHub Actions in the background and streams CI events as JSON, in place of `gh run watch`, `gh pr checks --watch` or a poll loop. |
 | [red-phase](skills/red-phase/SKILL.md) | Writes the red phase of TDD for one slice: 1–3 failing tests in the exact test files a brief names, each red for its stated reason and committed, before any implementation. |
 | [root-cause-fix](skills/root-cause-fix/SKILL.md) | Fixes a reported problem once, at its root: traces past the symptom, fixes every instance of the same mistake, adds a guard that fails if it comes back, and removes old workarounds. Works alongside Matt Pocock's `diagnosing-bugs` and `tdd`. |
