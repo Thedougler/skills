@@ -1,6 +1,6 @@
 ---
 name: red-phase
-description: Writes the red phase of test-driven development for one small slice, before any implementation: 1–3 logically related failing tests in the exact test files a brief names, each shown red for its stated reason and committed. Use when a brief asks for the red phase or the failing tests of a slice ahead of its green phase.
+description: "Writes the red phase of test-driven development for one small slice, before any implementation: 1–3 logically related failing tests in the exact test files a brief names, each shown red for its stated reason and committed. Use when a brief asks for the red phase or the failing tests of a slice ahead of its green phase."
 ---
 
 # Red phase
