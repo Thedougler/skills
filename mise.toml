@@ -1,0 +1,4 @@
+# The toolchain this repository runs on: CI (.github/workflows/validate.yml uses the same Node major), people,
+# and the factory's implement runs, which install it with mise before running the tests.
+[tools]
+node = "26"
