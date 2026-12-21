@@ -1,0 +1,6 @@
+// Renovate: the software factory's defaults, from Thedougler/homelab-ops' .github/renovate-shared.json5. The homelab's
+// Renovate opens each update as a pull request, and the merge gate merges it once its checks are green.
+{
+  $schema: "https://docs.renovatebot.com/renovate-schema.json",
+  extends: ["local>Thedougler/homelab-ops//.github/renovate-shared.json5"],
+}
