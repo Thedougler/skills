@@ -31,6 +31,13 @@ does, and `DRY_RUN=1` prints what it would do. On a machine set up this way,
 update with `git pull` in the clone rather than `npx skills add`, which
 replaces the links with copies.
 
+## Checking a skill
+
+`node scripts/validate.mjs` checks every `skills/<name>/SKILL.md` the way
+`npx skills add` needs it: YAML frontmatter with a `name` (lowercase letters,
+digits and hyphens) that matches its folder and is unique, and a
+`description`.
+
 ## Skills
 
 | Skill | What it does |
