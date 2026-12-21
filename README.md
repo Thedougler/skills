@@ -37,6 +37,8 @@ replaces the links with copies.
 `npx skills add` needs it: YAML frontmatter with a `name` (lowercase letters,
 digits and hyphens) that matches its folder and is unique, and a
 `description`.
+It checks real folders only: a skill folder that is a symlink inside `skills/`
+is skipped, so its pass says nothing about a linked skill.
 
 ## Skills
 
