@@ -2,7 +2,7 @@
 # One-time (and safe to re-run) setup: make ~/.agents/skills and this repo the same thing.
 #
 # What it does:
-#   1. Clones github.com/Thedougler/skills (if needed) and fast-forwards it.
+#   1. Clones github.com/Thedougler/skills-src (if needed) and fast-forwards it.
 #   2. Backs up ~/.agents/skills to a tarball before touching anything.
 #   3. Moves each skill named on the audit keep list (audit/keep.txt in the
 #      repo) from ~/.agents/skills into the repo's skills/ folder and leaves a
@@ -17,7 +17,7 @@
 # Settings (environment variables):
 #   SKILLS_REPO_DIR     where the clone lives     (default: ~/.agents/skills-repo)
 #   AGENTS_SKILLS_DIR   your global skills folder (default: ~/.agents/skills)
-#   SKILLS_REPO_URL     clone URL                 (default: https://github.com/Thedougler/skills.git)
+#   SKILLS_REPO_URL     clone URL                 (default: https://github.com/Thedougler/skills-src.git)
 #   SKILLS_KEEP_FILE    skill names to move in, one per line, # comments ok
 #                       (default: <repo>/audit/keep.txt)
 #   DRY_RUN=1           print what would happen, change nothing
@@ -26,7 +26,7 @@
 # script: it replaces the links with copies.
 set -euo pipefail
 
-REPO_URL="${SKILLS_REPO_URL:-https://github.com/Thedougler/skills.git}"
+REPO_URL="${SKILLS_REPO_URL:-https://github.com/Thedougler/skills-src.git}"
 REPO_DIR="${SKILLS_REPO_DIR:-$HOME/.agents/skills-repo}"
 SKILLS_DIR="${AGENTS_SKILLS_DIR:-$HOME/.agents/skills}"
 DRY_RUN="${DRY_RUN:-0}"
@@ -172,6 +172,6 @@ if [ ${#moved[@]} -gt 0 ] && [ "$DRY_RUN" != 1 ]; then
     gitleaks dir --no-banner --redact "$REPO_SKILLS" || warn "gitleaks found something; check it before pushing"
   fi
   say ""
-  say "Your skills are in the repo but not published yet. To publish (the repo is public):"
+  say "Your skills are in the repo but not published yet. To publish (a push to main reaches the public Thedougler/skills):"
   say "  git -C \"$REPO_DIR\" add skills && git -C \"$REPO_DIR\" commit -m \"Add my skills\" && git -C \"$REPO_DIR\" push"
 fi

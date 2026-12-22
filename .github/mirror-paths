@@ -1,0 +1,5 @@
+# What Thedougler/skills holds: the skills and how to install them. Everything else stays private (agent files, checks, CI,
+# Renovate and factory configuration). Format: git filter-repo --paths-from-file.
+skills/
+README.md
+LICENSE

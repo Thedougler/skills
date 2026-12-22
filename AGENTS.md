@@ -2,7 +2,8 @@
 
 ## Project overview
 
-Nick's agent skills, published for `npx skills add Thedougler/skills`. Each folder in `skills/` is one skill, and its
+Nick's agent skills. This repository is private; each merge to `main` publishes the paths in `.github/mirror-paths` to
+the public `Thedougler/skills`, which `npx skills add Thedougler/skills` installs from. Each folder in `skills/` is one skill, and its
 `SKILL.md` is what an agent reads. `README.md` lists them, and
 `docs/development.md` says how to edit and check them on your own machine.
 
@@ -38,6 +39,8 @@ changed in `Thedougler/repo-template`, as are the other files `README.md` there 
 
 This project's own checks go below this line.
 
+- Everything in `skills/` and `README.md` is public. Name no machine, private address or private domain there: the
+  `mirror` check fails on one (`docs/services/public-mirror.md` in `Thedougler/homelab-ops`).
 - For a changed skill, run `mise run ci:validate`: `npx skills` skips a skill whose frontmatter is wrong.
 
 ## Delivery

@@ -1,0 +1,27 @@
+# Publishes main to the public Thedougler/skills, which everyone installs from: the paths in .github/mirror-paths. A pull
+# request runs the same export and scan without publishing. How it works: docs/services/public-mirror.md in
+# Thedougler/homelab-ops.
+name: mirror
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  mirror:
+    permissions:
+      contents: read
+    uses: Thedougler/homelab-ops/.github/workflows/mirror.yml@main
+    with:
+      mirror: Thedougler/skills
+      publish: true
+      # The last commit of Thedougler/skills from before this repository: its history was public already and stays as it is.
+      base: BASE_COMMIT
+      # A redacted skill is a broken install, so a private name in a skill fails the check.
+      whole-files: true
+    secrets:
+      PRIVATE_NAMES: ${{ secrets.PRIVATE_NAMES }}
+      MIRROR_APP_PRIVATE_KEY: ${{ secrets.MIRROR_APP_PRIVATE_KEY }}

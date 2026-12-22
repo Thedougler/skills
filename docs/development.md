@@ -1,5 +1,11 @@
 # Working on the skills
 
+## Where a change goes
+
+Change the skills here, in `Thedougler/skills-src`. A merge to `main` publishes `skills/` and `README.md` to the public
+`Thedougler/skills` in about a minute, and `npx skills add` and `npx skills update` read them from there. A skill that
+has to stay private doesn't belong in `skills/`.
+
 ## Editing the skills on your own machine
 
 `scripts/link-local.sh` makes `~/.agents/skills` and a clone of this repo the
