@@ -1,6 +1,0 @@
-.DS_Store
-*.tar.gz
-
-# What `mise run setup` installs into the checkout.
-node_modules/
-.venv/
