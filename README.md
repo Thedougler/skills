@@ -20,6 +20,9 @@ npx skills add Thedougler/skills -g -s <skill-name> -y
 
 Update with `npx skills update -g`.
 
+This repository is published from a private one, so issues and pull requests
+are off.
+
 ## Skills
 
 | Skill | What it does |
