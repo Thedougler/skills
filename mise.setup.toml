@@ -1,0 +1,30 @@
+# How `mise run setup:deps` installs the project's dependencies. Each entry does nothing until its files exist in the
+# root (a lockfile, for most) and runs again only when they change, so the list fits any project as it is. For a
+# project in a subdirectory, add `dir`; for a step of your own, such as code generation, add an entry with `sources`
+# and `run`: https://mise.jdx.dev/dev-tools/deps.html
+# Only the setup loads this file (`mise -E setup`): `deps` is experimental, and in mise.toml it would affect every task.
+# Context7: /jdx/mise, "deps built-in providers"
+[settings]
+experimental = true
+
+[deps.npm]
+[deps.pnpm]
+[deps.yarn]
+[deps.bun]
+[deps.uv]
+[deps.poetry]
+[deps.go]
+[deps.bundler]
+[deps.composer]
+[deps.git-submodule]
+
+[deps.pip]
+run = "python3 -m venv .venv && .venv/bin/pip install -r requirements.txt"
+
+[deps.cargo]
+sources = ["Cargo.toml", "Cargo.lock"]
+run = "[ ! -f Cargo.toml ] || cargo fetch"
+
+[deps.dotnet]
+sources = ["*.slnx", "*.sln", "*.csproj"]
+run = 'for f in *.slnx *.sln *.csproj; do [ ! -f "$f" ] || exec dotnet restore "$f"; done'

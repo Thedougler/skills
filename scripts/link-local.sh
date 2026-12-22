@@ -67,7 +67,7 @@ if [ -f "$KEEP_FILE" ]; then
 else
   say "No keep list at $KEEP_FILE, so no skills will be moved into the repo (audit first)."
 fi
-on_keep_list() { printf '%s\n' "$KEEP" | grep -qxF "$1"; }
+on_keep_list() { grep -qxF -- "$1" <<<"$KEEP"; }
 run mkdir -p "$REPO_SKILLS" "$SKILLS_DIR"
 
 # --- 2. Back up ---------------------------------------------------------------

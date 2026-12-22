@@ -1,0 +1,11 @@
+# Before a push: the lint every project shares, over the commits being pushed. CI runs every check. `mise run setup`
+# installs the hook.
+# Context7: /evilmartians/lefthook, "lefthook config option"
+lefthook: mise exec lefthook@2.3.3 -- lefthook
+
+pre-push:
+  jobs:
+    - name: lint
+      run: |
+        CI_BASE=$(git merge-base HEAD origin/HEAD 2>/dev/null || true) \
+          mise run lint

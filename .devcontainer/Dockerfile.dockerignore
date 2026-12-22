@@ -1,0 +1,19 @@
+# The image needs only the files that pin tools and system packages. This replaces the project's own .dockerignore for this build.
+*
+!.config/mise
+!mise.toml
+!mise.lock
+!.node-version
+!.nvmrc
+!.python-version
+!.ruby-version
+!.go-version
+!rust-toolchain.toml
+!global.json
+!package.json
+!package-lock.json
+!npm-shrinkwrap.json
+!pnpm-lock.yaml
+!yarn.lock
+!bun.lock
+!uv.lock

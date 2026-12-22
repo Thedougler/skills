@@ -1,0 +1,13 @@
+// markdownlint's defaults, without the rules that are only about style: line length, bare links, emphasis used as a
+// heading, list numbering and table spacing. repo-template owns this file.
+{
+  "ignores": ["**/node_modules/**", "**/.venv/**"],
+  "config": {
+    "default": true,
+    "MD013": false,
+    "MD029": false,
+    "MD034": false,
+    "MD036": false,
+    "MD060": false
+  }
+}
