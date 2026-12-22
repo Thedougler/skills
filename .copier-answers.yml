@@ -1,4 +1,5 @@
 # The version of repo-template this project follows. Copier writes it; never edit it by hand.
-_commit: 1.5.0
+_commit: 1.6.0
 _src_path: https://github.com/Thedougler/repo-template.git
 image: false
+private: false
