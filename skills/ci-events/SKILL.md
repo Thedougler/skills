@@ -9,7 +9,7 @@ description: "Waits on GitHub Actions CI in any repo with the `ci-events` watche
 
 The watch belongs to the top-level session: a subagent reports its pull request and yields, and the session that dispatched it runs the watch.
 
-```
+```text
 bash {command: "ci-events --pr 123", notify: "\"event\":\"(step_failed|job_failed|superseded|done|tool_error)\""}
 ```
 

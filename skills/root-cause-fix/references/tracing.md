@@ -11,7 +11,7 @@
 
 Write the chain as numbered links, each with the evidence that proves it:
 
-```
+```text
 1. Symptom: invoice shows $50.96, expected $50.97      (user report, repro test)
 2. invoiceTotal() sums 0.15 * 19.99 * 3 as floats      (src/invoice.js:12, logged value 50.9649999…)
 3. Prices are stored as float dollars everywhere        (src/cart.js, src/refunds.js, schema)

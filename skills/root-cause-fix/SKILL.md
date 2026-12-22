@@ -22,7 +22,7 @@ Run every step on every problem, scaled to its size: a typo-level root takes min
 
 Copy this checklist and keep it current as you go:
 
-```
+```text
 Root-cause fix:
 - [ ] 1. Red: one command reproduces the user's exact symptom
 - [ ] 2. Root: causal chain written from symptom to root, every link evidenced

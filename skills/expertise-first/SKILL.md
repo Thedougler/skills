@@ -21,7 +21,7 @@ This skill is small on purpose. It decides what needs coverage and holds the gat
 
 Run it before any planning or implementing. When the coverage map exists and still matches the repo, it takes a minute. Copy the checklist into your notes and keep it current:
 
-```
+```text
 Expertise first:
 - [ ] 1. Scope: technologies this work touches, including ones it adds
 - [ ] 2. Inventory: each with its version and the file that proves it

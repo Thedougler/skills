@@ -38,7 +38,7 @@ Facts are your job; decisions are the user's. Look up anything the environment o
 
 Copy this checklist into your working notes and tick it as you go. **Write as you go**: a long bootstrap can be cut off, and whatever is only in the conversation is lost. Start `docs/foundation.md` as soon as the destination is confirmed, save research notes with their sources the moment you read them, and keep the checklist current, so a later session can resume from the files alone.
 
-```
+```text
 - [ ] 1. Survey
 - [ ] 2. Destination
 - [ ] 3. Chart

@@ -41,9 +41,10 @@ A skill folder that is a symlink inside `skills/` is checked like a real one,
 and a symlink that points nowhere is an error (`broken symlink`).
 Run it from the repo root before you push a skill change.
 
-`mise run ci` runs every check CI runs: the validator, its own tests, the
-`npx skills` listing, and a secret scan. Each check is a `ci:<name>` task in
-`mise.toml`, and CI runs only the ones a change touches.
+`scripts/setup.sh` installs what the checks need, and `mise run ci` runs every
+check CI runs: the validator, its own tests, the `npx skills` listing, and the
+checks every project shares (Markdown, shell, workflows and a secret scan). Each
+is a `ci:<name>` task, and CI runs only the ones a change touches.
 
 ## Skills
 

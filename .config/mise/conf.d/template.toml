@@ -1,0 +1,111 @@
+# The tasks every project shares. People, agents, CI, image builds and the Git hook call the same names: setup, build,
+# lint, test, fmt, ci, and dev where there is something to run (repo-template's README.md). repo-template owns
+# this file and updates it. A project extends a task by defining it in mise.toml: `depends` alone adds to the task here,
+# and a definition with `run` replaces it.
+# Context7: /jdx/mise, "Split config with conf.d" and "layered task definitions"
+min_version = "2026.12.14"
+
+# What the npm tools below run on. A project that uses Node.js pins its own version in mise.toml, which wins over this one.
+[tools]
+node = "26.15.1"
+
+# What Node.js 26 loads: libatomic. A project's own packages go in its mise.toml.
+[bootstrap.packages]
+"apt:libatomic1" = "latest"
+
+# A fresh checkout to ready: the dev container, Claude Code's cloud sessions and the software factory's runs start with
+# it, and you can too (`scripts/setup.sh` where mise is not installed). Everything a check needs is declared here or in a
+# step below, so nobody installs anything by hand. A second run changes nothing and needs no network, which
+# devcontainer.yml checks. With CI=true it leaves out what only a person's checkout needs: the skills and the Git hook.
+# Context7: /jdx/mise, "bootstrap packages apt"
+[tasks.setup]
+description = "Install the system packages, the tools, the dependencies and what else this project needs, then build it"
+run = [
+  "mise bootstrap packages apply --yes",
+  "mise install --include-task-tools",
+  { task = "setup:system" },
+  { task = "setup:deps" },
+  { task = "setup:skills" },
+  { task = "setup:hooks" },
+  { task = "setup:project" },
+  { task = "build" },
+]
+
+[tasks."setup:system"]
+description = "System packages a tool lists itself, such as a browser's: define the task in mise.toml. Others go in [bootstrap.packages]"
+run = "true"
+
+[tasks."setup:deps"]
+description = "Install the project's dependencies (mise.setup.toml); a check that needs them names it in `depends`"
+run = "mise -E setup deps"
+
+[tasks."setup:skills"]
+description = "Install Nick's and Matt Pocock's agent skills for this user when they are missing"
+tools = { "npm:skills" = "1.11.0" }
+run = "scripts/setup-skills.sh"
+
+[tasks."setup:hooks"]
+description = "Install the Git hook that runs the shared lint before a push (lefthook.yml)"
+tools = { lefthook = "2.3.3" }
+run = '[ "${CI:-}" = true ] || lefthook install'
+
+[tasks."setup:project"]
+description = "This project's own setup steps: define the task in mise.toml to add them"
+run = "true"
+
+[tasks.build]
+description = "Build the project: define the task in mise.toml, with `sources` and `outputs` so that a second build does nothing"
+run = "true"
+
+[tasks.lint]
+description = "Every check that only reads the code: the shared ones, and the project's ci:lint, ci:types and ci:format"
+depends = ["ci:{workflows,shell,markdown,secrets,tasks,lint,types,format}"]
+
+[tasks.test]
+description = "The project's tests: define the task in mise.toml, with `depends` naming its ci:<name> tests"
+run = "true"
+
+[tasks.fmt]
+description = "Fix the formatting: every fmt:<name> task"
+depends = ["fmt:*"]
+
+[tasks.ci]
+description = "Every check CI runs"
+depends = ["ci:*"]
+
+[tasks."ci:tasks"]
+description = "The standard tasks exist, everything calls them, and only the setup installs, always a named version"
+sources = [".github/**", "**/Dockerfile", "**/*.sh", "mise*.toml", ".config/mise/**", "lefthook.yml"]
+tools = { jq = "1.8.2" }
+run = "scripts/check-tasks.sh"
+
+[tasks."ci:workflows"]
+description = "actionlint and zizmor over the GitHub Actions workflows: syntax, then security"
+sources = [".github/workflows/*.yml", ".github/workflows/*.yaml", ".github/actionlint.yaml", ".github/zizmor.yml"]
+tools = { actionlint = "1.7.12", shellcheck = "0.12.0", "aqua:zizmorcore/zizmor" = "1.33.1" }
+run = ["actionlint", "zizmor --offline --no-progress --min-severity medium .github/"]
+
+[tasks."ci:shell"]
+description = "shellcheck over every script with a shell's shebang line"
+sources = ["**/*"]
+tools = { shellcheck = "0.12.0" }
+run = "git grep -nIE '^#!.*[/ ](ba|da)?sh( |$)' | sed -n 's/:1:.*//p' | xargs -r shellcheck"
+
+[tasks."ci:markdown"]
+description = "markdownlint over the documentation; `mise run fmt:markdown` fixes what it can"
+sources = ["**/*.md", ".markdownlint-cli2.jsonc"]
+tools = { "npm:markdownlint-cli2" = "0.25.0" }
+run = "git ls-files -z '*.md' | xargs -0 -r markdownlint-cli2"
+
+[tasks."fmt:markdown"]
+description = "Fix what markdownlint can in the documentation"
+tools = { "npm:markdownlint-cli2" = "0.25.0" }
+run = "git ls-files -z '*.md' | xargs -0 -r markdownlint-cli2 --fix"
+
+# On a pull request CI has one commit of history, which holds the whole tree; on main, the commits since the last green
+# run; by hand, all of history. A false positive's fingerprint goes in .gitleaksignore.
+[tasks."ci:secrets"]
+description = "gitleaks over the commits: no password, token or key in Git"
+sources = ["**/*"]
+tools = { "aqua:gitleaks/gitleaks" = "8.30.1" }
+run = 'gitleaks git --no-banner --redact --verbose --log-opts="${CI_BASE:+$CI_BASE..}HEAD" .'

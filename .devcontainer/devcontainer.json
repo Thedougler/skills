@@ -1,0 +1,25 @@
+// The development container: what a Coder workspace of this repository runs in, for people and for the software
+// factory's implement runs, and what VS Code's Dev Containers opens on your own machine.
+// Coder builds it with envbuilder, which ignores some fields (mounts, forwardPorts, init, dockerComposeFile):
+// https://github.com/coder/envbuilder/blob/v1.3.0/docs/devcontainer-spec-support.md
+// Context7: /coder/envbuilder, "devcontainer spec support"
+{
+  "name": "${localWorkspaceFolderBasename}",
+  "build": {
+    "dockerfile": "Dockerfile",
+    "context": ".."
+  },
+  "features": {
+    "ghcr.io/devcontainers/features/github-cli:1.1.3": {}
+  },
+  "remoteUser": "vscode",
+  // The project's dependencies, and any tool a branch's mise.toml changed since the image was built. Coder runs it at
+  // every start.
+  "postCreateCommand": "mise run setup",
+  "customizations": {
+    "vscode": {
+      // From Open VSX. Every Coder workspace has the language-agnostic ones already; add this project's languages.
+      "extensions": ["hverlin.mise-vscode"]
+    }
+  }
+}
