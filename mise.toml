@@ -25,7 +25,7 @@ run = "node --test scripts/"
 [tasks."ci:list"]
 description = "Check that npx skills can install every skill"
 sources = ["skills/**"]
-tools."npm:skills" = "1.11.0"
+tools."npm:skills" = "1.12.2"
 run = '''
 #!/usr/bin/env bash
 set -euo pipefail

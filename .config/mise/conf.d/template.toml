@@ -41,7 +41,7 @@ run = "mise -E setup deps"
 
 [tasks."setup:skills"]
 description = "Install Nick's and Matt Pocock's agent skills for this user when they are missing"
-tools = { "npm:skills" = "1.11.0" }
+tools = { "npm:skills" = "1.12.2" }
 run = "scripts/setup-skills.sh"
 
 [tasks."setup:hooks"]
