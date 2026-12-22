@@ -51,7 +51,7 @@ Do all homelab-ops work on a branch in `~/worktrees/homelab-ops/<branch>` cut fr
 
 ## 5. Doors, Homepage, Gatus
 
-- **Private doors:** a Traefik Ingress on `<app>.lan` and a `tailscale`-class Ingress through the ingress ProxyGroup, as `suggestarr/ingress.yaml` has (`docs/services/tailscale-operator.md`). The LAN name is a `lan_extra_hosts` entry in `inventory/hosts.yml` on the ingress VIP, applied by `ansible/flint2.yml` with `--check --diff` first, using the `openwrt` skill.
+- **Private doors:** a Traefik Ingress on `<app>.lan` and a `tailscale`-class Ingress through the ingress ProxyGroup, as `suggestarr/ingress.yaml` has (`docs/services/tailscale-operator.md`). The LAN name is a `lan_extra_hosts` entry in `inventory/hosts.yml` on the ingress VIP, applied by the router's play in `ansible/` with `--check --diff` first, using the `openwrt` skill.
 - **Homepage:** the `gethomepage.dev/*` annotations on the LAN Ingress, with the app's service widget and its credential through a per-app ExternalSecret; an app with no widget joins the doc's list (`docs/services/homepage.md`).
 - **Gatus:** the sidecar checks every Traefik Ingress; the `gatus.home-operations.com/endpoint` annotation names the health path, and a tailnet check goes in `clusters/homelab/gatus/config.yaml` (`docs/services/gatus.md`).
 - **Public** (only when Nick says so; a one-way door under `.omp/RULES.md`): `docs/services/public-access.md`, "Adding a public service".
@@ -60,4 +60,4 @@ Do all homelab-ops work on a branch in `~/worktrees/homelab-ops/<branch>` cut fr
 
 ## 6. Land and verify
 
-Follow each pull request with `ci-events`. Merge the project's pull request with the command its own `AGENTS.md` names. After the homelab-ops merge, verify with the `flux-cli` skill ("Verify after pushing"): the Kustomization's applied revision, the pod Ready on the release digest, `curl` on each door, the tile in `http://homepage.lan/api/services`, the Gatus endpoint statuses, and one real request through the app. A Homepage credential from a new ExternalSecret loads after `kubectl -n production rollout restart deploy/homepage`. **Done when** every line of the done list at the top holds. Report it with the run URLs, pull request numbers, and addresses.
+Follow each pull request with `ci-events`. Merge the project's pull request with the command its own `AGENTS.md` names. After the homelab-ops merge, verify with the `flux-cli` skill ("Verify after pushing"): the Kustomization's applied revision, the pod Ready on the release digest, `curl` on each door, the tile in Homepage's `/api/services`, the Gatus endpoint statuses, and one real request through the app. A Homepage credential from a new ExternalSecret loads after `kubectl -n production rollout restart deploy/homepage`. **Done when** every line of the done list at the top holds. Report it with the run URLs, pull request numbers, and addresses.

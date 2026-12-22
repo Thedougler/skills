@@ -3,7 +3,8 @@
 ## Project overview
 
 Nick's agent skills, published for `npx skills add Thedougler/skills`. Each folder in `skills/` is one skill, and its
-`SKILL.md` is what an agent reads. `README.md` lists them and says how to edit them on your own machine.
+`SKILL.md` is what an agent reads. `README.md` lists them, and
+`docs/development.md` says how to edit and check them on your own machine.
 
 ## Development commands
 
