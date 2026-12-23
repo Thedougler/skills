@@ -34,7 +34,7 @@ const USAGE = "usage: ci-events [--pr <number|url> | --sha <sha> | --run <id>] [
 export const HELP = `${USAGE}
 
 Follow a change through GitHub Actions, and on to its merge and rollout. Prints one JSON line per
-thing to act on, and always ends with a \`done\` line. It only reads.
+thing to act on, and a watch ends with a \`done\` line. It only reads.
 
 Target (default: the local HEAD commit):
   --pr <number|url>        a pull request; new pushes to it are followed

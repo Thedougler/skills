@@ -5,12 +5,16 @@ description: "Follows a change through GitHub Actions with the `ci-events` comma
 
 # ci-events
 
-`ci-events` is the one watch from push to live. It prints a JSON line only when there is something to act on, and its last line is always `done`. Any number of watches can run at once: each keeps to GitHub's shared rate limit.
+`ci-events` is the one watch from push to live. It prints few JSON lines, and a watch ends with a `done` line that says how it went. Watches share GitHub's rate limit, and each slows down when little of it is left.
+
+```sh
+ci-events --pr 123 --until live
+```
 
 | Question | Command |
 |---|---|
-| Did CI pass? | `ci-events --pr 123` |
 | Is it merged, promoted, live? | `ci-events --pr 123 --until live` (or `merged`, `main`, `promoted`) |
+| Did CI pass? | `ci-events --pr 123` |
 | Where does it stand right now? | `ci-events --pr 123 --status` |
 | Did the commit I just pushed pass? | `ci-events` in the checkout, or `--sha <sha>` |
 | How does one workflow run end? | `ci-events --run <id>` |
@@ -29,19 +33,26 @@ Start one watch per change and keep working. Start it straight after the push: i
 
 - **It doesn't:** run it in the foreground with `--timeout` a little below your command limit (`--timeout 240` for five minutes). On exit 4, run the same command again: it continues and repeats nothing.
 
+Use `--status` for a single answer: to report where a change stands, or to pick up one that nobody is watching. To wait, run the watch instead of repeating `--status`.
+
 The watch runs in the session that delivers the change. A subagent reports its pull request and ends.
 
 ## Act on what arrives
 
 | Line | Do |
 |---|---|
+| `step_failed` | Start on the fix. The job still runs, and its `job_failed` brings the cause. |
 | `job_failed` | Start with `cause`, which puts the lines that explain the failure first, and `tasks`, the checks that failed. For more, search the file in `log`. Reproduce that one check locally, fix it and push. With `--pr`, the watch goes on to the new commit if it is still running. |
 | `done`, exit 0 | The stage you asked for has passed. With the default `--until ci`, that means green, not merged. |
 | `done`, exit 1 | CI, the default branch or a promotion failed. `why` says which. After the fix, start the watch again. |
 | `done`, exit 3 | There was nothing to follow. `why` says whether the target is missing or no workflow ran for it. |
+| `done`, exit 4 | `--timeout` ended the watch, not the change. Run the same command again to go on. |
 | `done`, exit 6 | Waiting longer won't help. `why` names what blocks it: a draft, a conflict, nobody merging, or a rollout this machine can't see. Clear that, or report it. `next`, when present, is a command that helps. |
 | `done`, exit 69 | `why` names what is missing: the login, a permission or GitHub itself. |
-| `queued`, `waiting` | Nothing. The watch is waiting for a runner, or for GitHub's limit. |
+| `status`, exit 0 | Read `stage`, `state` and `why`. Exit 0 means that it answered, not that the change passed. |
+| `head`, `passed`, `queued`, `waiting` | Nothing. They say which commit is followed, which stage has passed, and that the watch waits for a runner or for GitHub. |
+| `resumed` | Act on the failures in `reported`, unless you already have: an earlier call told them. |
+| No line, exit 2 | The command is wrong. The error output says how, with a correct example. |
 | `tool_error`, exit 70 | `ci-events` broke, not CI. See [Repair the command](#repair-the-command). |
 
 You are done when the watch has ended and you have acted on its `done` line.
