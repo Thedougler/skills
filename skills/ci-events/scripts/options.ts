@@ -24,7 +24,7 @@ export interface Pending {
 /** What a stage says when asked. */
 export type Verdict =
 	| Pending
-	| { is: "passed"; sha?: string; runs?: number; kustomizations?: number }
+	| { is: "passed"; sha?: string; runs?: number; kustomizations?: number; workloads?: number; why?: string }
 	| { is: "failed"; why: string; next?: string; conclusion?: "cancelled" }
 	| { is: "blocked"; why: string; next?: string }
 	| { is: "no_run"; why: string };
@@ -83,6 +83,9 @@ What live means is the project's .github/ci-events.json on its default branch. W
 green CI on the default branch:
   {"live": {"branch": "deploy", "flux": true}}
   branch: the branch a promotion moves. flux: Flux Kustomizations, read with kubectl, follow it.
+  {"live": {"image": "ghcr.io/owner/app", "workflow": "image.yml"}}
+  image: the workloads that run it, read with kubectl, run a release with the change, tagged
+  <default branch>-<commit>. workflow: the file that builds it; a change it skips is live at once.
 
 Login: GH_TOKEN, GITHUB_TOKEN, else gh's. Reading CI needs the permissions actions=read,
 contents=read and pull_requests=read.

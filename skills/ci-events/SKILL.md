@@ -63,13 +63,25 @@ You are done when the watch has ended and you have acted on its `done` line.
 
 ## Tell it what live means
 
-Without configuration, live means that CI passed on the default branch, on the merge commit or a newer one. A project that deploys from another branch says so in `.github/ci-events.json` on its default branch:
+Without configuration, live means that CI passed on the default branch, on the merge commit or a newer one. So a project that deploys anywhere needs `.github/ci-events.json` on its default branch, or `live` comes before the rollout. The file takes one of two forms.
+
+A project whose repository Flux applies:
 
 ```json
 {"live": {"branch": "deploy", "flux": true}}
 ```
 
-`branch` is the branch a promotion moves. `flux` means that Flux applies it: live then needs every Flux Kustomization Ready on a commit that contains the change, read with `kubectl` and its current context. Without cluster access, the watch ends at the last stage it can see and says so.
+`branch` is the branch a promotion moves. `flux` means that Flux applies it: live then needs every Flux Kustomization Ready on a commit that contains the change.
+
+A project that ships an image, which another repository's manifests run:
+
+```json
+{"live": {"image": "ghcr.io/owner/app", "workflow": "image.yml"}}
+```
+
+`image` is the image without a tag, and `workflow` is the workflow file that builds it on the default branch. Live then needs every workload that runs a release of the image to have rolled out one that contains the change. A release's tag is `<default branch>-<commit>`, with anything after another hyphen, such as `main-1a2b3c4d5e6f-1798022712`. Other tags, such as a preview's, don't count. A change that `workflow` skips has nothing to roll out, so it is live once CI passes on the default branch.
+
+Both forms read the cluster with `kubectl` and its current context. Without cluster access, the watch ends at the last stage it can see and says so.
 
 ## Install the command
 

@@ -557,6 +557,88 @@ test("a rollout is live only when every Kustomization is Ready on a commit with 
 	assert.equal(state(), "blocked");
 });
 
+/** A Deployment as Kubernetes shows it once its rollout ended, cut to the fields the script reads. */
+const deployment = (name: string, tag: string, status: Json = {}): Json => ({
+	kind: "Deployment",
+	metadata: { name, namespace: "apps", generation: 2 },
+	spec: { replicas: 2, template: { spec: { containers: [{ image: `ghcr.io/o/app:${tag}@sha256:${"f".repeat(64)}` }] } } },
+	status: { observedGeneration: 2, replicas: 2, updatedReplicas: 2, availableReplicas: 2, ...status },
+});
+const release = (commit: string) => `main-${commit.slice(0, 12)}-1798018091`;
+
+test("a project that ships an image is live once its workloads run a release with the change", async () => {
+	const push = (over: Json) => run({ event: "push", head_sha: MERGE, created_at: at(5), ...ended("success", 60), ...over });
+	const image = (over: Json = {}) => push({ id: 3, name: "image", path: ".github/workflows/image.yml", workflow_id: 8, ...over });
+	const other = { ...deployment("other", "1"), spec: { template: { spec: { containers: [{ image: "ghcr.io/o/app-two:main-1" }] } } } };
+	// A pull request's preview runs the same image, built from a commit that never reaches the default branch.
+	const always = [deployment("preview", `sha-${OLD.slice(0, 12)}`), other];
+	const stuck = { type: "Progressing", status: "False", reason: "ProgressDeadlineExceeded", message: "it timed out progressing" };
+	const cases: [string, Json[], (t: number) => Json[], number, RegExp, [number, number]][] = [
+		[
+			"the release arrives, then its pods do",
+			[push({ id: 2 }), image()],
+			(t) => [
+				t < 900
+					? deployment("app", release(DEPLOYED))
+					: deployment("app", release(NEWER), t < 1000 ? { replicas: 3, updatedReplicas: 1 } : {}),
+			],
+			0,
+			/^undefined$/,
+			[1000, 1060],
+		],
+		["the change builds no image", [push({ id: 2 })], () => [deployment("app", release(DEPLOYED))], 0, /nothing to roll out/, [60, 120]],
+		[
+			"its image build failed, and a newer commit is green",
+			[push({ id: 4, head_sha: NEWER }), image(ended("failure", 50)), push({ id: 2 })],
+			() => [deployment("app", release(DEPLOYED))],
+			1,
+			/image\.yml/,
+			[60, 120],
+		],
+		[
+			"its pods don't start",
+			[push({ id: 2 }), image()],
+			() => [deployment("app", release(MERGE), { updatedReplicas: 1, conditions: [stuck] })],
+			1,
+			/app.*it timed out progressing/,
+			[60, 120],
+		],
+		["nothing runs the image", [push({ id: 2 }), image()], () => [], 6, /no release of ghcr\.io\/o\/app/, [60, 120]],
+		[
+			"the release never arrives",
+			[push({ id: 2 }), image()],
+			() => [deployment("app", release(DEPLOYED))],
+			6,
+			new RegExp(`app runs ${release(DEPLOYED)}`),
+			[3600, 3800],
+		],
+	];
+	for (const [name, runs, workloads, exit, why, [from, to]] of cases) {
+		const github = fake(
+			green({ state: "closed", merged: true, merged_at: at(0), merge_commit_sha: MERGE }, (path) => {
+				if (path.includes("ci-events.json")) return config({ image: "ghcr.io/o/app", workflow: "image.yml" });
+				if (path.includes("event=push")) return { body: { workflow_runs: runs } };
+				if (/^actions\/runs\/\d+\/jobs/.test(path)) return { body: { jobs: [] } };
+				if (path.startsWith(`compare/${MERGE}...`))
+					return { body: { status: NEWER.startsWith(path.split("...")[1] ?? "") ? "ahead" : "behind" } };
+			}),
+			{ exec: async () => JSON.stringify({ items: [...always, ...workloads(github.seconds())] }) },
+		);
+		assert.equal(await main(["-R", "o/r", "--pr", "5", "--until", "live"], github.world), exit, name);
+		assert.equal(github.events.at(-1)?.stage, "live", name);
+		assert.match(String(github.events.at(-1)?.why), why, name);
+		assert.ok(github.seconds() >= from && github.seconds() <= to, `${name} ended after ${github.seconds()} s`);
+	}
+});
+
+test("a project file that names half a way to go live is refused with an example", async () => {
+	for (const live of [{ image: "ghcr.io/o/app" }, { workflow: "image.yml" }, { image: "ghcr.io/o/app", workflow: "image.yml", flux: true }]) {
+		const github = fake(green({}, (path) => (path.includes("ci-events.json") ? config(live) : undefined)));
+		assert.equal(await main(["-R", "o/r", "--pr", "5", "--until", "live"], github.world), 2, JSON.stringify(live));
+		assert.match(github.notes.join("\n"), /ci-events\.json.*"image".*"workflow"/s);
+	}
+});
+
 test("a watch cut short continues with the same command and repeats nothing", async () => {
 	const answer = green({}, (path, t) => {
 		if (path.startsWith("actions/runs?head_sha=")) return { body: { workflow_runs: [run(t >= 200 ? ended("failure", 200) : {})] } };

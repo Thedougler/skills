@@ -3,7 +3,8 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { commits, type Kustomization, rollout } from "./flux.ts";
 import { Api, HttpError, optional, TimeUp, Unavailable, type World } from "./github.ts";
-import { EXIT, HELP, type Options, parse, STAGES, type Stage, UsageError, usage, type Verdict } from "./options.ts";
+import { rollout as imageRollout, releases, WORKLOADS, type Workload } from "./image.ts";
+import { EXIT, HELP, type Options, type Pending, parse, STAGES, type Stage, UsageError, usage, type Verdict } from "./options.ts";
 import { type Merge, named, type Place, Report, short } from "./report.ts";
 import { failed, passed, type Run, Runs, SLOW } from "./runs.ts";
 
@@ -28,6 +29,9 @@ interface Ref {
 interface Live {
 	branch?: string;
 	flux?: boolean;
+	/** The image that carries the project to a cluster, and the workflow file that builds it on the default branch. */
+	image?: string;
+	workflow?: string;
 }
 
 /** The target does not exist, or this login can't see it. */
@@ -41,6 +45,8 @@ const RUNS_APPEAR = 2 * MINUTE;
 const NOBODY_MOVES = 5 * MINUTE;
 /** How long a rollout may stand still: longer than a health check may take. */
 const ROLLOUT_STANDS = 20 * MINUTE;
+/** How long a cluster may take to pick up a release: another repository's pull request may have to carry it there. */
+const RELEASE_ARRIVES = 60 * MINUTE;
 /** GitHub's API shows a push up to about a second late: a watch started right after one looks at the head again. */
 const PUSH_APPEARS = 4 * SECOND;
 const NOT_VISIBLE_YET = [2 * SECOND, 4 * SECOND, 8 * SECOND, 16 * SECOND];
@@ -48,7 +54,7 @@ const NOT_VISIBLE_YET = [2 * SECOND, 4 * SECOND, 8 * SECOND, 16 * SECOND];
 const ANSWER_WITHIN = 30 * SECOND;
 const KUBECTL_TRIES = 3;
 const CONFIG = ".github/ci-events.json";
-const EXAMPLE = '{"live": {"branch": "deploy", "flux": true}}';
+const EXAMPLE = '{"live": {"branch": "deploy", "flux": true}} or {"live": {"image": "ghcr.io/owner/app", "workflow": "image.yml"}}';
 
 class Watch {
 	readonly #world: World;
@@ -177,7 +183,7 @@ class Watch {
 			merged: this.#pr !== undefined,
 			main: goesOn,
 			promoted: goesOn && this.#live.branch !== undefined,
-			live: goesOn && this.#live.flux === true,
+			live: goesOn && (this.#live.flux === true || this.#live.image !== undefined),
 		};
 		this.#stages = STAGES.filter((stage, i) => i <= last && applies[stage]);
 	}
@@ -198,7 +204,10 @@ class Watch {
 		} catch {
 			throw new UsageError(`${file ?? CONFIG} is not JSON like ${EXAMPLE}`);
 		}
-		if (!["undefined", "string"].includes(typeof live.branch) || !["undefined", "boolean"].includes(typeof live.flux))
+		const { branch, flux, image, workflow } = live;
+		const strings = [branch, image, workflow].every((value) => ["undefined", "string"].includes(typeof value));
+		const oneWay = image === undefined ? workflow === undefined : workflow !== undefined && branch === undefined && flux === undefined;
+		if (!strings || !["undefined", "boolean"].includes(typeof flux) || !oneWay)
 			throw new UsageError(`${file ?? CONFIG} is not like ${EXAMPLE}`);
 		return live;
 	}
@@ -209,10 +218,10 @@ class Watch {
 		return this.#place.merge;
 	}
 
-	/** Whether `commit` contains the merged change. */
+	/** Whether `commit`, which may be abbreviated, contains the merged change. */
 	async #contains(commit: string): Promise<boolean> {
 		const change = this.#merge.sha;
-		if (commit === change) return true;
+		if (change.startsWith(commit)) return true;
 		const known = this.#contained.get(commit);
 		if (known !== undefined) return known;
 		// 404: a commit of another repository.
@@ -377,12 +386,13 @@ class Watch {
 		return waits ? { is: "pending", state: "waiting", why } : { is: "blocked", why };
 	}
 
-	async #rollout(): Promise<Verdict> {
-		let items: Kustomization[];
+	/** The cluster's objects of these kinds; a verdict when they can't be read. */
+	async #cluster<T>(kinds: string): Promise<T[] | Verdict> {
 		try {
-			const args = ["get", "kustomizations.kustomize.toolkit.fluxcd.io", "-A", "-o", "json", "--request-timeout=10s"];
-			({ items } = JSON.parse(await this.#world.exec("kubectl", args)));
+			const args = ["get", kinds, "-A", "-o", "json", "--request-timeout=10s"];
+			const { items } = JSON.parse(await this.#world.exec("kubectl", args));
 			this.#kubectlFailures = 0;
+			return items;
 		} catch (error) {
 			const absent = isAbsent(error);
 			const reason = absent ? "kubectl is not installed" : `kubectl can't read the cluster: ${lastLine(error)}`;
@@ -391,18 +401,52 @@ class Watch {
 				return { is: "pending", state: "waiting", why: reason };
 			return { is: "blocked", why: `${this.#stages.at(-2)} passed, but the rollout is not observable from here: ${reason}` };
 		}
+	}
+
+	/** Which of these commits contain the change, for a verdict that asks more than once. */
+	async #containing(all: Iterable<string>) {
 		const contained = new Set<string>();
-		for (const commit of commits(items)) if (await this.#contains(commit)) contained.add(commit);
-		const verdict = rollout(items, this.#live.branch ?? this.#merge.branch, (commit) => contained.has(commit));
-		if (verdict.is !== "pending") return verdict;
+		for (const commit of all) if (await this.#contains(commit)) contained.add(commit);
+		return (commit: string) => contained.has(commit);
+	}
+
+	/** Wait for a rollout as long as it moves: `limit` is how long it may stand still. */
+	async #moving(verdict: Pending, limit: number): Promise<Verdict> {
 		if (this.#rolloutSaid && this.#rolloutSaid !== verdict.why) {
 			this.#place.since = this.#world.now();
 			await this.#report.remember();
 		}
 		this.#rolloutSaid = verdict.why;
-		return this.#waited() < ROLLOUT_STANDS || this.#options.status
+		return this.#waited() < limit || this.#options.status
 			? verdict
 			: { is: "blocked", why: `the rollout stands still: ${verdict.why}` };
+	}
+
+	async #fluxRollout(): Promise<Verdict> {
+		const items = await this.#cluster<Kustomization>("kustomizations.kustomize.toolkit.fluxcd.io");
+		if (!Array.isArray(items)) return items;
+		const verdict = rollout(items, this.#live.branch ?? this.#merge.branch, await this.#containing(commits(items)));
+		return verdict.is === "pending" ? this.#moving(verdict, ROLLOUT_STANDS) : verdict;
+	}
+
+	async #imageRollout(image: string): Promise<Verdict> {
+		const { workflow } = this.#live;
+		const { at, branch } = this.#merge;
+		const builds: Run[] = [];
+		for (const run of await this.#runs.since(branch, "push", at))
+			if (run.path.endsWith(`/${workflow}`) && run.conclusion !== "skipped" && (await this.#contains(run.head_sha))) builds.push(run);
+		// The workflow's path filter left the change out.
+		if (builds.length === 0) return { is: "passed", why: `${workflow} built no image for the change, so there is nothing to roll out` };
+		if (!builds.some((run) => run.conclusion === "success")) {
+			const doing = await this.#runs.follow(builds);
+			if (builds.some((run) => run.status !== "completed")) return doing;
+			return { is: "failed", why: `no release has the change: ${workflow} did not pass on ${branch}` };
+		}
+		const items = await this.#cluster<Workload>(WORKLOADS);
+		if (!Array.isArray(items)) return items;
+		const running = releases(items, image, branch);
+		const verdict = imageRollout(running, image, await this.#containing(running.map(({ commit }) => commit)));
+		return verdict.is === "pending" ? this.#moving(verdict, RELEASE_ARRIVES) : verdict;
 	}
 
 	async #ask(): Promise<Verdict> {
@@ -411,7 +455,7 @@ class Watch {
 			merged: () => this.#merged(),
 			main: () => this.#main(),
 			promoted: () => this.#promoted(),
-			live: () => this.#rollout(),
+			live: () => (this.#live.image ? this.#imageRollout(this.#live.image) : this.#fluxRollout()),
 		};
 		try {
 			return await stages[this.#place.stage]();
