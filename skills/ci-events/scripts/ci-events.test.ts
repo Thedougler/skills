@@ -425,6 +425,105 @@ test("without a project file, live is green CI on the default branch, on the mer
 	assert.deepEqual(github.events.at(-1), { event: "done", conclusion: "success", stage: "live", sha: NEWER.slice(0, 10) });
 });
 
+test("a stage that ran for more than five minutes is not given up in the moment its last run ends", async () => {
+	const merged = pull({ state: "closed", merged: true, merged_at: at(0), merge_commit_sha: MERGE });
+	const push = (over: Json) => run({ event: "push", head_sha: MERGE, ...over });
+	const endsAt = (t: number, end: number, conclusion = "success") => (t >= end ? ended(conclusion, end) : {});
+	const onceMerged = (more: Answer) =>
+		green({}, (path, t) => {
+			const answer = more(path, t);
+			if (answer) return answer;
+			if (path === "pulls/5") return { body: merged };
+			if (path.startsWith(`compare/${MERGE}...`)) return { body: { status: path.endsWith(NEWER) ? "ahead" : "behind" } };
+			if (/^actions\/runs\/\d+\/jobs/.test(path)) return { body: { jobs: [] } };
+		});
+	const onMain = (runs: (t: number) => Json[]) =>
+		onceMerged((path, t) => (path.includes("event=push") ? { body: { workflow_runs: runs(t) } } : undefined));
+	const cases: [string, string, Answer, string][] = [
+		[
+			// Thedougler/portfolio runs 51282731767, 51282731711 and 51282732172, in seconds after their start: the watch
+			// called them cancelled a second after the last one passed.
+			"three green runs",
+			"live",
+			onMain((t) => [
+				push({ id: 4, name: "ci", workflow_id: 9, ...endsAt(t, 453) }),
+				push({ id: 3, name: "image", workflow_id: 8, ...endsAt(t, 336) }),
+				push({ id: 2, name: "mirror", ...endsAt(t, 62) }),
+			]),
+			`done live ${MERGE.slice(0, 10)}`,
+		],
+		[
+			"a green run after a red one",
+			"main",
+			onMain((t) => [push({ id: 3, head_sha: NEWER, ...endsAt(t, 453) }), push({ id: 2, ...endsAt(t, 60, "failure") })]),
+			`done main ${NEWER.slice(0, 10)}`,
+		],
+		[
+			"a cancelled run whose replacement GitHub shows late",
+			"main",
+			onMain((t) => [
+				...(t >= 425 ? [push({ id: 3, head_sha: NEWER, created_at: at(401), ...endsAt(t, 500) })] : []),
+				push({ id: 2, ...endsAt(t, 401, "cancelled") }),
+			]),
+			`done main ${NEWER.slice(0, 10)}`,
+		],
+		[
+			"a promotion that GitHub shows late",
+			"promoted",
+			onceMerged((path, t) => {
+				if (path === "contents/.github/ci-events.json") return config({ branch: "deploy" });
+				if (path === "git/ref/heads/deploy") return { body: { object: { sha: t >= 425 ? NEWER : DEPLOYED } } };
+				if (path.includes("event=push")) return { body: { workflow_runs: [push({ id: 2, ...ended("success", -60) })] } };
+				if (path.includes("event=workflow_run"))
+					return { body: { workflow_runs: [run({ id: 3, event: "workflow_run", head_sha: MERGE, ...endsAt(t, 401) })] } };
+			}),
+			`done promoted ${NEWER.slice(0, 10)}`,
+		],
+		[
+			"a merge that waits for a late check",
+			"merged",
+			green({}, (path, t) => {
+				if (path === "pulls/5") return { body: t >= 425 ? merged : pull({ mergeable_state: "blocked" }) };
+				if (!path.includes("/check-runs")) return undefined;
+				const check = { name: "review", details_url: null, status: "in_progress", completed_at: null };
+				return { body: { check_runs: [t >= 401 ? { ...check, status: "completed", completed_at: at(401) } : check] } };
+			}),
+			`done merged ${MERGE.slice(0, 10)}`,
+		],
+		[
+			"a merge that waits for its queue",
+			"merged",
+			green({}, (path, t) => {
+				if (path === "pulls/5") return { body: t >= 425 ? merged : pull({ mergeable_state: "blocked" }) };
+				if (!path.includes("event=merge_group")) return undefined;
+				const queued = { id: 6, event: "merge_group", head_branch: "gh-readonly-queue/main/pr-5-abc" };
+				return { body: { workflow_runs: [run({ ...queued, ...endsAt(t, 401) })] } };
+			}),
+			`done merged ${MERGE.slice(0, 10)}`,
+		],
+	];
+	const ends: Record<string, unknown> = {};
+	for (const [name, until, answer] of cases) {
+		const github = fake(answer);
+		await main(["-R", "o/r", "--pr", "5", "--until", until], github.world);
+		const { conclusion, why } = github.events.at(-1) ?? {};
+		ends[name] = conclusion === "success" ? brief(github.events).at(-1) : why;
+	}
+	assert.deepEqual(ends, Object.fromEntries(cases.map(([name, , , end]) => [name, end])));
+});
+
+test("a cancelled run on main that nothing replaces ends the watch five minutes after it", async () => {
+	const answer = green({ state: "closed", merged: true, merged_at: at(0), merge_commit_sha: MERGE }, (path, t) => {
+		if (path.includes("event=push"))
+			return { body: { workflow_runs: [run({ id: 2, event: "push", head_sha: MERGE, ...(t >= 401 ? ended("cancelled", 401) : {}) })] } };
+		if (path.startsWith("actions/runs/2/jobs")) return { body: { jobs: [] } };
+	});
+	const github = fake(answer);
+	assert.equal(await main(["-R", "o/r", "--pr", "5", "--until", "live"], github.world), 6);
+	assert.match(String(github.events.at(-1)?.why), /cancelled/);
+	assert.ok(github.seconds() >= 701 && github.seconds() <= 740, `ended ${github.seconds()} s after the push`);
+});
+
 test("a commit pushed without a pull request is followed from the default branch on", async () => {
 	const github = fake((path) => {
 		if (path === `commits/${MERGE}/pulls`) return { body: [] };

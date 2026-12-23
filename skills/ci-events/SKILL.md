@@ -18,6 +18,9 @@ ci-events --pr 123 --until live
 | Where does it stand right now? | `ci-events --pr 123 --status` |
 | Did the commit I just pushed pass? | `ci-events` in the checkout, or `--sha <sha>` |
 | How does one workflow run end? | `ci-events --run <id>` |
+| How does each job of a run end? | `ci-events --run <id> -v` |
+
+By default the watch names only the jobs that failed. With `-v`, it also prints a `job` line with a `conclusion` as each job ends. When you wait for one job of several, add `job` to the events `notify` passes on, and stop the watch when that job's line arrives.
 
 Outside a checkout, add `-R owner/repo`. `ci-events --help` lists every flag, event, exit code and login option.
 
@@ -51,6 +54,7 @@ The watch runs in the session that delivers the change. A subagent reports its p
 | `done`, exit 69 | `why` names what is missing: the login, a permission or GitHub itself. |
 | `status`, exit 0 | Read `stage`, `state` and `why`. Exit 0 means that it answered, not that the change passed. |
 | `head`, `passed`, `queued`, `waiting` | Nothing. They say which commit is followed, which stage has passed, and that the watch waits for a runner or for GitHub. |
+| `run`, `job`, `run_completed` | With `-v` only: a run is followed, a job ended, a run ended. Read `conclusion` for the one you wait for. |
 | `resumed` | Act on the failures in `reported`, unless you already have: an earlier call told them. |
 | No line, exit 2 | The command is wrong. The error output says how, with a correct example. |
 | `tool_error`, exit 70 | `ci-events` broke, not CI. See [Repair the command](#repair-the-command). |

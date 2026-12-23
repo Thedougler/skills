@@ -289,14 +289,20 @@ class Watch {
 		const waiting = (why: string): Verdict => ({ is: "pending", state: "waiting", why: `CI passed, not merged yet; ${why}` });
 		if (pull.auto_merge) return waiting(`auto-merge is on (${facts})`);
 		if (this.#waited() < NOBODY_MOVES || this.#options.status) return waiting(facts);
-		const queue = await optional(this.#api.list<Run>("actions/runs?event=merge_group&per_page=30", "workflow_runs"));
-		if (queue?.some((run) => run.status !== "completed" && run.head_branch?.includes(`/pr-${pull.number}-`)))
-			return waiting("it is in the merge queue");
-		const checks = await optional(
-			this.#api.list<{ name: string; status: string }>(`commits/${this.#place.head}/check-runs?per_page=100`, "check_runs"),
-		);
-		const open = (checks ?? []).filter((check) => check.status !== "completed").map((check) => check.name);
+		const groups = await optional(this.#api.list<Run>("actions/runs?event=merge_group&per_page=30", "workflow_runs"));
+		const queue = (groups ?? []).filter((run) => run.head_branch?.includes(`/pr-${pull.number}-`));
+		if (queue.some((run) => run.status !== "completed")) return waiting("it is in the merge queue");
+		const checks =
+			(await optional(
+				this.#api.list<{ name: string; status: string; completed_at: string | null }>(
+					`commits/${this.#place.head}/check-runs?per_page=100`,
+					"check_runs",
+				),
+			)) ?? [];
+		const open = checks.filter((check) => check.status !== "completed").map((check) => check.name);
 		if (open.length > 0) return waiting(`still running: ${named(open)}`);
+		const moved = Math.max(lastEnd(queue), latest(checks.map((check) => check.completed_at)));
+		if (this.#waited(moved) < NOBODY_MOVES) return waiting(facts);
 		return {
 			is: "blocked",
 			why: `CI passed, but not merged in ${Math.round(this.#waited() / MINUTE)} minutes (${facts}): nothing merges it by itself`,
@@ -322,14 +328,20 @@ class Watch {
 				return { is: "pending", state: "waiting", why: `no run on ${branch} for the merge yet` };
 			return { is: "passed", sha, runs: 0 };
 		}
-		const green = groups.find(
-			({ runs }) => runs.every((run) => run.status === "completed" && passed(run.conclusion)) && this.#runs.settled(runs),
-		);
-		if (green) return { is: "passed", sha: green.commit };
+		const green = groups.filter(({ runs }) => runs.every((run) => run.status === "completed" && passed(run.conclusion)));
+		const settled = green.find(({ runs }) => this.#runs.settled(runs));
+		if (settled) return { is: "passed", sha: settled.commit };
 		const open = groups.find(({ runs }) => runs.some((run) => run.status !== "completed"));
 		const red = groups.filter(({ runs }) => runs.some(failed));
 		const doing = await this.#runs.follow([...red, ...(open ? [open] : [])].flatMap(({ runs }) => runs));
 		if (open) return { ...doing, why: `on ${branch} at ${short(open.commit)}: ${doing.why}` };
+		const ending = green.at(-1);
+		if (ending)
+			return {
+				is: "pending",
+				state: "waiting",
+				why: `CI on ${branch} passed at ${short(ending.commit)}; waiting for runs it starts`,
+			};
 		const last = red.at(-1);
 		if (last) {
 			// One workflow failed and another passed: a promotion that needs only the other may still follow.
@@ -338,7 +350,8 @@ class Watch {
 			return this.#runs.settled(last.runs, mixed ? MINUTE : undefined) ? { is: "failed", why } : { is: "pending", state: "waiting", why };
 		}
 		const why = `no run on ${branch} has passed with the change: the last was cancelled, and none has replaced it`;
-		return this.#waited() < NOBODY_MOVES || this.#options.status ? { is: "pending", state: "waiting", why } : { is: "blocked", why };
+		const waits = this.#waited(lastEnd(groups.flatMap(({ runs }) => runs))) < NOBODY_MOVES || this.#options.status;
+		return waits ? { is: "pending", state: "waiting", why } : { is: "blocked", why };
 	}
 
 	/** The deploy branch's commit, once it contains the change. */
@@ -360,7 +373,8 @@ class Watch {
 		if (red.length > 0 && this.#runs.settled(red))
 			return { is: "failed", why: `not promoted to ${this.#live.branch}: ${named(red.map((run) => run.name))} failed` };
 		const why = `CI passed on ${branch}, and ${this.#live.branch} does not contain the change yet`;
-		return this.#waited() < NOBODY_MOVES || this.#options.status ? { is: "pending", state: "waiting", why } : { is: "blocked", why };
+		const waits = this.#waited(lastEnd(runs)) < NOBODY_MOVES || this.#options.status;
+		return waits ? { is: "pending", state: "waiting", why } : { is: "blocked", why };
 	}
 
 	async #rollout(): Promise<Verdict> {
@@ -517,6 +531,12 @@ class Watch {
 		return done("success", EXIT.success, { stage: until, ...facts });
 	}
 }
+
+/** The latest of these times; 0 when there is none. */
+const latest = (times: readonly (string | null)[]) => Math.max(0, ...times.map((time) => (time ? Date.parse(time) : 0)));
+
+/** When the last of these ended runs ended: what follows it, such as a merge or a promotion, gets its time from then on. */
+const lastEnd = (runs: readonly Run[]) => latest(runs.map((run) => run.updated_at));
 
 /** The command does not exist on this machine. */
 const isAbsent = (error: unknown) => error instanceof Error && "code" in error && error.code === "ENOENT";
