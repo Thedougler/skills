@@ -260,7 +260,8 @@ test("only the pushed head is reported, whatever the pull request still says, an
 			return {
 				body: pull({ mergeable: t >= 20, head: { sha: t < 20 ? OLD : t < 65 ? HEAD : NEXT, ref: "topic", repo: { full_name: "o/r" } } }),
 			};
-		if (path === "git/ref/heads/topic") return { body: { object: { sha: t < 61 ? HEAD : NEXT } } };
+		// The branch shows a push about a second late, the pull request later still.
+		if (path === "git/ref/heads/topic") return { body: { object: { sha: t < 2 ? OLD : t < 61 ? HEAD : NEXT } } };
 		if (path.startsWith(`actions/runs?head_sha=${OLD}`))
 			return { body: { workflow_runs: [run({ id: 9, head_sha: OLD, ...ended("failure", 0) })] } };
 		if (path.startsWith(`actions/runs?head_sha=${HEAD}`))

@@ -41,6 +41,8 @@ const RUNS_APPEAR = 2 * MINUTE;
 const NOBODY_MOVES = 5 * MINUTE;
 /** How long a rollout may stand still: longer than a health check may take. */
 const ROLLOUT_STANDS = 20 * MINUTE;
+/** GitHub's API shows a push up to about a second late: a watch started right after one looks at the head again. */
+const PUSH_APPEARS = 4 * SECOND;
 const NOT_VISIBLE_YET = [2 * SECOND, 4 * SECOND, 8 * SECOND, 16 * SECOND];
 /** How long an answer to `--status` may take. */
 const ANSWER_WITHIN = 30 * SECOND;
@@ -117,9 +119,15 @@ class Watch {
 			return;
 		}
 		const branch = ref.split("/").map(encodeURIComponent).join("/");
-		const tip = repo && (await optional(this.#api.get<Ref>(`/repos/${repo.full_name}/git/ref/heads/${branch}`, maxAge)));
-		const head = tip ? tip.object.sha : sha;
+		const read = async (age: number) =>
+			repo && (await optional(this.#api.get<Ref>(`/repos/${repo.full_name}/git/ref/heads/${branch}`, age)));
 		const was = this.#place.head;
+		let tip = await read(maxAge);
+		if (!was && !this.#options.status) {
+			await this.#api.pause(PUSH_APPEARS);
+			tip = await read(0);
+		}
+		const head = tip ? tip.object.sha : sha;
 		if (head === was) return;
 		this.#place.head = head;
 		await this.#enter("ci");
