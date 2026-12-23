@@ -1,0 +1,78 @@
+/** Why a job failed: the lines of its log that say so, picked from everything it printed. */
+
+// biome-ignore lint/suspicious/noControlCharactersInRegex: ANSI escapes are what it strips.
+const ANSI = /\x1b\[[0-9;]*[A-Za-z]/g;
+const STAMP = /^\uFEFF?(\d{4}-\d\d-\d\dT[\d:.]+Z) ?/;
+/** What a task runner puts before each line: mise and concurrently `[task] `, turbo `pkg:task: `, BuildKit `#12 `. */
+const LABEL = /^(?:\[([\w@./:-]+)\]|([\w@./-]+:[\w-]+):|(#\d+)) ?/;
+/** A task's own last word: it says that the task failed, never why. */
+const TRAILER =
+	/^(?:ERROR task failed|ERROR: process .* did not complete|exited with (?:status|code) \d+|Finished in \S+)|Process completed with exit code|ELIFECYCLE|Command failed with exit code/;
+const TASK_FAILED = /^(?:ERROR\b|exited with (?:status|code) [1-9])/;
+/** One line per failed test, as test runners print at the end. */
+const SUMMARY = /^(?:FAILED|ERROR) \S+(?:::| - )|^FAIL:? \S|^--- FAIL: |^\s*[✘✖×●] (?!\d)|^not ok \d|^test .* \.\.\. FAILED/;
+const ERROR =
+	/(?:^|[\s[(:])(?:error|fatal|panic|exception|failed|fail|failure)(?:\[[\w-]+\])?(?:[\s:\])]|$)|\w(?:Error|Exception)\b|^E {2,}|panicked at|\b[1-9]\d* (?:errors?|failures?|violations?)\b|command not found|No such file|Permission denied|would reformat|timed out/i;
+/** A count of nothing, or a line about failure that is not one. */
+const FINE =
+	/\b(?:0|no) (?:errors?|failures?|failed|violations?|problems?)\b|\b(?:errors?|failures?|failed|violations?|invalid): ?0\b|continue-on-error|fail-fast|\bPASS(?:ED)?\b|[✓✔]/i;
+const LONGEST = 300;
+const LINES_AFTER = 3;
+
+export interface StepTimes {
+	started_at: string | null;
+	completed_at: string | null;
+}
+
+export interface Cause {
+	/** The tasks that failed, when the step ran several with labelled output. */
+	tasks: string[];
+	/** The lines that name the cause first; the failed task's last lines when none does. */
+	lines: string[];
+}
+
+export const plain = (log: string) => log.replace(ANSI, "");
+
+/** The step's own lines up to its error, without the script GitHub echoes first. */
+function stepLines(log: string, step: StepTimes | undefined): string[] {
+	const from = Date.parse(step?.started_at ?? "");
+	const to = Date.parse(step?.completed_at ?? "") + 1000; // GitHub gives a step's times to the second.
+	const all = plain(log)
+		.split("\n")
+		.map((raw) => {
+			const stamp = STAMP.exec(raw);
+			return { at: stamp ? Date.parse(stamp[1] as string) : Number.NaN, text: raw.slice(stamp?.[0].length ?? 0).trimEnd() };
+		});
+	const own = all.filter((line) => line.at >= from && line.at < to);
+	const texts = (own.length > 0 ? own : all).map((line) => line.text);
+	const end = texts.findLastIndex((text) => text.startsWith("##[error]"));
+	const kept: string[] = [];
+	let echoed = false;
+	for (const text of end === -1 ? texts : texts.slice(0, end + 1)) {
+		if (text.startsWith("##[group]Run ")) echoed = true;
+		else if (text.startsWith("##[endgroup]")) echoed = false;
+		else if (!echoed && !/^##\[(?:group|start-action|end-action|debug)/.test(text)) kept.push(text.replace(/^##\[error\]/, ""));
+	}
+	return kept;
+}
+
+export function cause(log: string, step: StepTimes | undefined, most: number): Cause {
+	const lines = stepLines(log, step).map((text) => {
+		const label = LABEL.exec(text);
+		return { label: label ? (label[1] ?? label[2] ?? label[3] ?? "") : "", text, bare: text.slice(label?.[0].length ?? 0) };
+	});
+	const labels = new Set(lines.map((line) => line.label).filter(Boolean));
+	const failed = new Set(lines.filter((line) => line.label && TASK_FAILED.test(line.bare)).map((line) => line.label));
+	const tasks = labels.size > 1 ? [...failed] : [];
+	const texts = (tasks.length > 0 ? lines.filter((line) => failed.has(line.label)) : lines)
+		.filter((line) => /[\p{L}\p{N}]/u.test(line.bare) && !TRAILER.test(line.bare))
+		// One failed task is named once, in `tasks`.
+		.map((line) => (tasks.length === 1 ? line.bare : line.text).slice(0, LONGEST));
+
+	const picked = new Set<string>(texts.filter((text) => SUMMARY.test(text)));
+	texts.forEach((text, i) => {
+		if (!ERROR.test(text) || FINE.test(text)) return;
+		for (const near of texts.slice(i, i + 1 + LINES_AFTER)) picked.add(near);
+	});
+	return { tasks, lines: picked.size > 0 ? [...picked].slice(0, most) : texts.slice(-most) };
+}

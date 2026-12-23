@@ -28,7 +28,7 @@ are off.
 | Skill | What it does |
 |---|---|
 | [bootstrap-project](skills/bootstrap-project/SKILL.md) | Settles a new or young project's foundation before coding: the real goal, researched best-practice choices, gotchas, and a rebuild call for a shaky existing repo, written into the repo as a foundation doc and ADRs. |
-| [ci-events](skills/ci-events/SKILL.md) | Watches GitHub Actions in the background and streams CI events as JSON, in place of `gh run watch`, `gh pr checks --watch` or a poll loop. |
+| [ci-events](skills/ci-events/SKILL.md) | Follows a change through GitHub Actions, from push to merge and rollout, and prints one JSON line per thing to act on, such as why a check failed. |
 | [expertise-first](skills/expertise-first/SKILL.md) | Makes sure every technology a piece of work touches has an expert agent skill in the repo before any planning or code. Fills gaps with the maker's own skills first (bundled in the package, or published by the maker), then trusted community skills from skills.sh, and builds new ones with `skill-creator` only where none exist. Keeps a coverage map in `docs/agents/expertise.md`. |
 | [extending-omp](skills/extending-omp/SKILL.md) | Extends omp least-power first: picks among context, rule, skill, setting, agent, hook, extension, MCP, plugin, SDK or RPC for what the current setup cannot do. |
 | [homelab-project-onboarding](skills/homelab-project-onboarding/SKILL.md) | Brings a project repository onto Nick's homelab: CI on the self-hosted runners, its image built and delivered by Flux, and its app on the K3s cluster with private addresses, a Homepage tile, Gatus checks, and Vaultwarden secrets. |

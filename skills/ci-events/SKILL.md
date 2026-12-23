@@ -1,45 +1,69 @@
 ---
 name: ci-events
-description: "Waits on GitHub Actions CI in any repo with the `ci-events` watcher in a background job, in place of `gh run watch`, `gh pr checks --watch` or a poll loop. Use after a push, before merging a pull request, or to follow one run through its reruns."
+description: "Follows a change through GitHub Actions with the `ci-events` command: CI, merge, promotion and rollout, one JSON line per thing to act on. Use after a push, to wait for a merge, deploy or rollout, to learn why CI failed or a change is stuck, or to ask once where a change stands."
 ---
 
 # ci-events
 
-`ci-events` follows a commit's, pull request's or run's GitHub Actions runs and prints each event as one JSON line the moment GitHub shows it, so a failed step reaches you before its run ends. It is the one CI subscription: the moment you would wait on CI, start it as a background `bash` job with `notify` and keep working. Matches arrive as follow-ups, and the job's exit code arrives as its result. The watch is done when that job has ended and you have acted on its exit code as below.
+`ci-events` is the one watch from push to live. It prints a JSON line only when there is something to act on, and its last line is always `done`. Any number of watches can run at once: each keeps to GitHub's shared rate limit.
 
-The watch belongs to the top-level session: a subagent reports its pull request and yields, and the session that dispatched it runs the watch.
+| Question | Command |
+|---|---|
+| Did CI pass? | `ci-events --pr 123` |
+| Is it merged, promoted, live? | `ci-events --pr 123 --until live` (or `merged`, `main`, `promoted`) |
+| Where does it stand right now? | `ci-events --pr 123 --status` |
+| Did the commit I just pushed pass? | `ci-events` in the checkout, or `--sha <sha>` |
+| How does one workflow run end? | `ci-events --run <id>` |
 
-```text
-bash {command: "ci-events --pr 123", notify: "\"event\":\"(step_failed|job_failed|superseded|done|tool_error)\""}
+Outside a checkout, add `-R owner/repo`. `ci-events --help` lists every flag, event, exit code and login option.
+
+## Run the watch
+
+Start one watch per change and keep working. Start it straight after the push: it finds the pushed head itself, and it follows later pushes to the pull request.
+
+- **Your harness reports background jobs:** run it in the background. In omp, `notify` passes on the lines to act on:
+
+  ```text
+  bash {command: "ci-events --pr 123 --until live", timeout: 0, notify: "\"event\":\"(job_failed|done|tool_error)\""}
+  ```
+
+- **It doesn't:** run it in the foreground with `--timeout` a little below your command limit (`--timeout 240` for five minutes). On exit 4, run the same command again: it continues and repeats nothing.
+
+The watch runs in the session that delivers the change. A subagent reports its pull request and ends.
+
+## Act on what arrives
+
+| Line | Do |
+|---|---|
+| `job_failed` | Start with `cause`, which puts the lines that explain the failure first, and `tasks`, the checks that failed. For more, search the file in `log`. Reproduce that one check locally, fix it and push. With `--pr`, the watch goes on to the new commit if it is still running. |
+| `done`, exit 0 | The stage you asked for has passed. With the default `--until ci`, that means green, not merged. |
+| `done`, exit 1 | CI, the default branch or a promotion failed. `why` says which. After the fix, start the watch again. |
+| `done`, exit 3 | There was nothing to follow. `why` says whether the target is missing or no workflow ran for it. |
+| `done`, exit 6 | Waiting longer won't help. `why` names what blocks it: a draft, a conflict, nobody merging, or a rollout this machine can't see. Clear that, or report it. `next`, when present, is a command that helps. |
+| `done`, exit 69 | `why` names what is missing: the login, a permission or GitHub itself. |
+| `queued`, `waiting` | Nothing. The watch is waiting for a runner, or for GitHub's limit. |
+| `tool_error`, exit 70 | `ci-events` broke, not CI. See [Repair the command](#repair-the-command). |
+
+You are done when the watch has ended and you have acted on its `done` line.
+
+## Tell it what live means
+
+Without configuration, live means that CI passed on the default branch, on the merge commit or a newer one. A project that deploys from another branch says so in `.github/ci-events.json` on its default branch:
+
+```json
+{"live": {"branch": "deploy", "flux": true}}
 ```
 
-Use Node 24.2 or later. Set `skill_dir` to the absolute path to this skill's folder, then symlink the watcher into a directory on PATH, for example `ln -s "$skill_dir/scripts/ci-events.ts" "$HOME/.local/bin/ci-events"` if `~/.local/bin` exists and is on PATH. Without the symlink, use `node "$skill_dir/scripts/ci-events.ts"` in place of `ci-events`. Add `--help` for every flag, event field and exit code.
+`branch` is the branch a promotion moves. `flux` means that Flux applies it: live then needs every Flux Kustomization Ready on a commit that contains the change, read with `kubectl` and its current context. Without cluster access, the watch ends at the last stage it can see and says so.
 
-## Target
+## Install the command
 
-| Wait for | Command |
-|---|---|
-| the commit you just pushed | `ci-events` (the local HEAD) or `ci-events --sha <sha>` |
-| a pull request before merging | `ci-events --pr <n\|url>` |
-| one run, through its reruns | `ci-events --run <id>` |
-| only some workflows | add `-w <name\|file>` per workflow |
+`ci-events` needs Node 22.18 or later and a GitHub login (`gh auth login`, or `GH_TOKEN`). When it isn't on `PATH`, run `scripts/ci-events.ts` from this skill's folder by its absolute path, or link it once:
 
-The repo comes from `-R owner/repo`, else `GH_REPO`, else the current directory; auth is `GH_TOKEN` or `GITHUB_TOKEN` when set, else the `gh` login. A commit or pull request watch ends `--settle` seconds (default 10) after its last run, so `workflow_run` workflows those runs trigger (automerge, deploy) are followed too. Add `--fail-fast` when the first failure is all you will act on before pushing again; without it, one watch collects every failure of the push.
+```sh
+ln -s "<this skill's folder>/scripts/ci-events.ts" ~/.local/bin/ci-events
+```
 
-## Acting on what arrives
+## Repair the command
 
-| Arrives | Means | Do |
-|---|---|---|
-| `step_failed` | a step failed; its job still runs | start on the fix; the job's `job_failed` follows with the diagnosis |
-| `job_failed` | a job failed | read `annotations` (the job's failure annotations, `at` path:line), then `excerpt` (the failing step's last lines), then `grep` the saved `log`; reproduce that one test or step locally by name, fix, push, and watch the new commit |
-| `superseded`, exit 5 | the pull request's head moved | watch the new head: `ci-events --pr <n>` again |
-| `done`, exit 0 | every run succeeded | merge with the repo's merge command (its `AGENTS.md` names it, else `gh pr merge <n> --squash`), or report green |
-| `done`, exit 1 | a run failed or was cancelled | every `job_failed` has already arrived; a `run_completed` with conclusion `cancelled` and no `job_failed` was cancelled from outside (a newer push in the same `concurrency` group, a person): watch the newer commit or rerun it |
-| exit 2, no event | usage error | stderr names the bad flag; fix the command |
-| exit 3, no event | no run within two minutes | stderr names the cause: push the commit, or nothing triggers on it (a path filter, `[skip ci]`), or `-w` matches no workflow |
-| `done`, exit 4 | `--timeout` reached; the runs go on | watch again or report the runs still going |
-| `tool_error`, exit 70 | the watcher broke, not CI | fix it, below |
-
-## When the watcher breaks
-
-A `tool_error` carries `error` and a `fix`. The watcher is this skill's `scripts/ci-events.ts`, with its tests in `scripts/ci-events.test.ts` beside it. Fix the cause there, add a case to the tests when the break is one they could catch, run `node --test scripts/ci-events.test.ts` from the skill folder until it passes, then rerun the same `ci-events` command. The watcher works again when that rerun streams events for the target.
+Fix the cause in the skill's source repository, not in an installed copy, which the next update replaces. Add a case to `scripts/ci-events.test.ts` that fails on it, and run `node --test scripts/ci-events.test.ts` until it passes. `scripts/watch.ts` holds the stages, `scripts/github.ts` the requests and limits, and `scripts/cause.ts` the choice of failure lines.

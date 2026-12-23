@@ -1,121 +1,565 @@
-// Run: node --test ~/.agents/skills/ci-events/scripts/ci-events.test.ts
+// Run: node --test ci-events.test.ts
+// Responses are recorded from api.github.com, cut to the fields the script reads, with names and SHAs replaced.
 import assert from "node:assert/strict";
-import { test } from "node:test";
-import {
-	changes,
-	excerpt,
-	type Job,
-	nextLink,
-	parse,
-	rateLimitWait,
-	type Run,
-	type Step,
-	runIdsFromCheckRuns,
-	wanted,
-} from "./ci-events.ts";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, test } from "node:test";
+import { cause } from "./cause.ts";
+import { rollout } from "./flux.ts";
+import { main } from "./watch.ts";
 
-const step = (number: number, over: Partial<Step> = {}): Step => ({
-	name: `step ${number}`,
-	number,
-	status: "in_progress",
-	conclusion: null,
-	started_at: null,
-	completed_at: null,
-	...over,
-});
+const START = Date.parse("2026-12-23T00:00:00Z");
+const at = (t: number) => new Date(START + t * 1000).toISOString().replace(".000Z", "Z");
+const sha = (letter: string) => letter.repeat(40);
+const [OLD, HEAD, NEXT, MERGE, NEWER, DEPLOYED] = ["0", "a", "b", "c", "d", "e"].map(sha) as [
+	string,
+	string,
+	string,
+	string,
+	string,
+	string,
+];
 
-const job = (over: Partial<Job> = {}): Job => ({
+type Json = Record<string, unknown>;
+interface Reply {
+	status?: number;
+	headers?: Record<string, string>;
+	body?: unknown;
+}
+/** What GitHub answers to a path at a time, in seconds since START; nothing means 404. */
+type Answer = (path: string, t: number) => Reply | undefined;
+const missing: Reply = { status: 404, body: { message: "Not Found" } };
+
+const run = (over: Json): Json => ({
 	id: 1,
-	name: "Checks",
+	name: "CI",
+	path: ".github/workflows/ci.yml",
+	workflow_id: 7,
+	event: "pull_request",
 	status: "in_progress",
 	conclusion: null,
-	started_at: "2026-11-26T10:00:00Z",
-	completed_at: null,
-	html_url: "https://example/job/1",
-	steps: [step(1)],
+	head_sha: HEAD,
+	head_branch: "topic",
+	run_attempt: 1,
+	run_started_at: at(0),
+	created_at: at(0),
+	updated_at: at(0),
+	html_url: "https://github.com/o/r/actions/runs/1",
 	...over,
 });
-
-test("a step's failure is told once while its job runs, then the job's failure once", () => {
-	const failing = job({ steps: [step(1, { status: "completed", conclusion: "failure" })] });
-	assert.deepEqual(
-		changes([job()], [failing]).map((e) => [e.event, e.step]),
-		[["step_failed", "step 1"]],
-	);
-	assert.deepEqual(changes([failing], [failing]), []);
-	const done = { ...failing, status: "completed", conclusion: "failure", completed_at: "2026-11-26T10:01:30Z" };
-	const [ended] = changes([failing], [done]);
-	assert.equal(ended?.event, "job_failed");
-	assert.equal(ended?.secs, 90);
-	assert.deepEqual(changes([done], [done]), []);
+const ended = (conclusion: string, t: number) => ({ status: "completed", conclusion, updated_at: at(t) });
+const job = (over: Json): Json => ({
+	id: 11,
+	run_id: 1,
+	name: "checks",
+	status: "in_progress",
+	conclusion: null,
+	created_at: at(0),
+	started_at: at(0),
+	completed_at: null,
+	runner_name: "runner-1",
+	html_url: "https://github.com/o/r/actions/runs/1/job/11",
+	steps: [],
+	...over,
 });
+const pull = (over: Json = {}): Json => ({
+	number: 5,
+	state: "open",
+	merged: false,
+	merged_at: null,
+	merge_commit_sha: null,
+	draft: false,
+	mergeable: true,
+	mergeable_state: "clean",
+	auto_merge: null,
+	head: { sha: HEAD, ref: "topic", repo: { full_name: "o/r" } },
+	base: { ref: "main", repo: { default_branch: "main" } },
+	...over,
+});
+const failedJob = job({
+	...ended("failure", 30),
+	completed_at: at(30),
+	steps: [{ name: "Run checks", number: 2, status: "completed", conclusion: "failure", started_at: at(1), completed_at: at(29) }],
+});
+const config = (live: Json): Reply => ({ body: { content: Buffer.from(JSON.stringify({ live })).toString("base64") } });
 
-test("cancelled and skipped jobs end as `job`; a rerun's skipped job has no duration", () => {
-	const cancelled = job({ status: "completed", conclusion: "cancelled" });
-	assert.equal(changes([], [cancelled])[0]?.event, "job");
-	const skipped = job({
-		status: "completed",
-		conclusion: "skipped",
-		started_at: "2026-11-26T10:05:40Z",
-		completed_at: "2026-11-26T10:00:00Z",
+/** A GitHub that answers from `answer(path, seconds since START)`, with ETags, and a clock that moves only by sleeping. */
+function fake(answer: Answer, over: Json = {}, startAt = 0) {
+	let now = START + startAt * 1000;
+	const events: Json[] = [];
+	const notes: string[] = [];
+	const requests: { path: string; status: number; t: number }[] = [];
+	const world = {
+		env: { GH_TOKEN: "x" } as Record<string, string | undefined>,
+		tmp: "/dev/null",
+		now: () => now,
+		random: () => 0.5,
+		sleep: async (ms: number) => {
+			now += ms;
+			if (now - START > 3 * 3600_000) throw new Error("the watch never ended");
+		},
+		exec: async (command: string): Promise<string> => {
+			throw Object.assign(new Error(`spawn ${command} ENOENT`), { code: "ENOENT" });
+		},
+		print: (line: string) => void events.push(JSON.parse(line)),
+		note: (line: string) => void notes.push(line),
+		fetch: async (url: string | URL | Request, init?: RequestInit) => {
+			const path = decodeURIComponent(String(url).replace("https://api.github.com/", "").replace("repos/o/r/", ""));
+			const t = (now - START) / 1000;
+			const { status = 200, headers = {}, body } = answer(path, t) ?? missing;
+			const text = typeof body === "string" ? body : JSON.stringify(body);
+			const etag = `"${Buffer.from(text).toString("base64").slice(-40)}${text.length}"`;
+			const same = status === 200 && new Headers(init?.headers).get("if-none-match") === etag;
+			requests.push({ path, status: same ? 304 : status, t });
+			return new Response(same ? null : text, { status: same ? 304 : status, headers: { etag, ...headers } });
+		},
+		...over,
+	};
+	return { world, events, notes, requests, seconds: () => (now - START) / 1000 };
+}
+
+const folders: string[] = [];
+after(() => {
+	for (const folder of folders) rmSync(folder, { recursive: true });
+});
+const folder = () => {
+	folders.push(mkdtempSync(join(tmpdir(), "ci-events-test-")));
+	return folders.at(-1) as string;
+};
+const brief = (events: Json[]) => events.map((e) => [e.event, e.stage ?? e.jobs ?? e.job, e.sha ?? e.conclusion].filter(Boolean).join(" "));
+
+// From a job that ran 17 checks at once; the check that failed is neither last nor near the end.
+const PARALLEL = `2026-12-23T00:15:48.4295641Z ##[group]Run scripts/ci-run $TASKS
+2026-12-23T00:15:48.4296744Z scripts/ci-run $TASKS || echo "error: checks failed"
+2026-12-23T00:15:48.4352597Z ##[endgroup]
+2026-12-23T00:15:48.5576012Z [lint:k8s] $ scripts/lint-k8s
+2026-12-23T00:15:49.2963412Z [lint:actions] 13 tests, 13 passed, 0 warnings, 0 failures, 0 exceptions
+2026-12-23T00:15:51.0487552Z [lint:test]  Downloaded django
+2026-12-23T00:15:59.2433943Z [lint:helm] lint-helm: factory: kustomize build failed: Error: loading KV pairs
+2026-12-23T00:15:59.3175300Z [lint:helm] Finished in 10.76s
+2026-12-23T00:16:14.3384613Z [lint:k8s] Summary: 2574 resources found - Valid: 2489, Invalid: 0, Errors: 0, Skipped: 85
+2026-12-23T00:16:14.3428574Z [lint:k8s] \u001b[31mclusters/factory.yaml: ConfigMap factory: host-pins: error: cel: per-program cost limit exceeded\u001b[0m
+2026-12-23T00:16:14.3431174Z [lint:k8s] kyverno: 25 ValidatingPolicies, 1 violations
+${Array.from({ length: 40 }, (_, i) => `2026-12-23T00:16:14.37${String(i).padStart(2, "0")}296Z [lint:test] uu..uuu.......uuu..uuuu [ ${i}%]`).join("\n")}
+2026-12-23T00:16:14.3795256Z [lint:k8s] ERROR task failed
+2026-12-23T00:16:14.3859927Z ##[error]Process completed with exit code 1.
+2026-12-23T00:16:14.3941658Z Post job cleanup, error: not this step`;
+
+test("a failure names its cause first, also when tasks print in parallel or no line says error", () => {
+	const step = { started_at: "2026-12-23T00:15:48Z", completed_at: "2026-12-23T00:16:14Z" };
+	const parallel = cause(PARALLEL, step, 20);
+	assert.deepEqual(parallel, {
+		tasks: ["lint:k8s"],
+		lines: [
+			"clusters/factory.yaml: ConfigMap factory: host-pins: error: cel: per-program cost limit exceeded",
+			"kyverno: 25 ValidatingPolicies, 1 violations",
+		],
 	});
-	assert.equal(changes([], [skipped])[0]?.secs, null);
+
+	const buildkit = cause(
+		"#35 93.33 checking for jerror.h... no\n#35 Error: a probe that is allowed to fail\n#66 1.09 CalledProcessError: magick exited 1\n#66 ERROR: process did not complete",
+		undefined,
+		20,
+	);
+	assert.match(buildkit.lines[0] ?? "", /CalledProcessError/);
+
+	const pytest = cause(
+		"##[group]Run # error: echoed\n# error: echoed\n./check\n##[endgroup]\nE   AssertionError: assert 1 == 2\nscripts/test_a.py:9: AssertionError\nFAILED scripts/test_a.py::test_x - assert 1 == 2\n1 failed, 3 passed",
+		undefined,
+		20,
+	);
+	assert.match(pytest.lines[0] ?? "", /^FAILED scripts\/test_a\.py::test_x/);
+	assert.ok(!pytest.lines.join().includes("echoed"));
+
+	const silent = cause("[a] one\n[b] fine\n[a] help: pin this action\n[a] exited with status 13\n[a] ERROR task failed", undefined, 20);
+	assert.deepEqual(silent.lines, ["one", "help: pin this action"]);
 });
 
-test("an excerpt is the failing step's own lines, colourless, without stamps, up to its error", () => {
-	const log = [
-		"2026-11-26T10:00:01.1234567Z setting up",
-		"2026-11-26T10:00:05.0000000Z \u001b[31mUnused devDependencies (1)\u001b[0m",
-		"2026-11-26T10:00:06.2000000Z ##[error]Process completed with exit code 1.",
-		"2026-11-26T10:00:06.5000000Z Post job cleanup.",
-	].join("\n");
-	const failed = step(2, { started_at: "2026-11-26T10:00:05Z", completed_at: "2026-11-26T10:00:06Z" });
-	assert.deepEqual(excerpt(log, failed, 40), [
-		"Unused devDependencies (1)",
-		"##[error]Process completed with exit code 1.",
+const kustomization = (name: string, revision: string, ready = "True", reason = "ReconciliationSucceeded"): Json => ({
+	metadata: { name, namespace: "flux-system" },
+	spec: {},
+	status: {
+		lastAppliedRevision: revision && `refs/heads/deploy@sha1:${revision}`,
+		lastAttemptedRevision: revision && `refs/heads/deploy@sha1:${NEWER}`,
+		conditions: [{ type: "Ready", status: ready, reason, message: `${name}: ${reason}` }],
+	},
+});
+
+test("one command follows a change from push to live, through a cancelled run on main that a newer one replaces", async () => {
+	const github = fake(
+		(path, t) => {
+			const merged = t >= 230;
+			if (path === "contents/.github/ci-events.json") return config({ branch: "deploy", flux: true });
+			if (path === "pulls/5") return { body: pull(merged ? { state: "closed", merged, merged_at: at(230), merge_commit_sha: MERGE } : {}) };
+			if (path === "git/ref/heads/topic") return merged ? missing : { body: { object: { sha: HEAD } } };
+			if (path.startsWith(`actions/runs?head_sha=${HEAD}`))
+				return { body: { workflow_runs: [run(t >= 200 ? ended("success", 200) : {})] } };
+			if (path.startsWith("actions/runs/1/jobs"))
+				return {
+					body: {
+						jobs: [
+							job({ id: 10, name: "plan", ...ended("success", 9), completed_at: at(9) }),
+							job({ id: 12, name: "ansible", ...ended("skipped", 9), completed_at: at(9) }),
+							t < 150
+								? job({ status: "queued", created_at: at(10), started_at: at(10) })
+								: t < 200
+									? job({ started_at: at(150) })
+									: job({ ...ended("success", 200), completed_at: at(200) }),
+						],
+					},
+				};
+			if (path.includes("event=push"))
+				return {
+					body: {
+						workflow_runs: [
+							...(t >= 255
+								? [run({ id: 3, event: "push", head_sha: NEWER, created_at: at(255), ...(t >= 330 ? ended("success", 330) : {}) })]
+								: []),
+							run({
+								id: 2,
+								event: "push",
+								head_sha: MERGE,
+								created_at: at(232),
+								...(t >= 256 ? ended("cancelled", 256) : { status: "queued" }),
+							}),
+						],
+					},
+				};
+			if (path.includes("event=workflow_run")) return { body: { workflow_runs: [] } };
+			if (/^actions\/runs\/[23]\/jobs/.test(path)) return { body: { jobs: [] } };
+			if (path === "git/ref/heads/deploy") return { body: { object: { sha: t >= 350 ? NEWER : DEPLOYED } } };
+			if (path === `compare/${MERGE}...${NEWER}`) return { body: { status: "ahead" } };
+			if (path === `compare/${MERGE}...${DEPLOYED}`) return { body: { status: "behind" } };
+			if (path.includes("/check-runs")) return { body: { check_runs: [] } };
+		},
+		{
+			exec: async () =>
+				JSON.stringify({ items: [kustomization("apps", NEWER), kustomization("dns", github.seconds() >= 400 ? NEWER : DEPLOYED)] }),
+		},
+	);
+	assert.equal(await main(["-R", "o/r", "--pr", "5", "--until", "live"], github.world), 0);
+	assert.deepEqual(brief(github.events), [
+		`head ${HEAD.slice(0, 10)}`,
+		"queued checks",
+		`passed ci ${HEAD.slice(0, 10)}`,
+		`passed merged ${MERGE.slice(0, 10)}`,
+		`passed main ${NEWER.slice(0, 10)}`,
+		`passed promoted ${NEWER.slice(0, 10)}`,
+		`done live ${NEWER.slice(0, 10)}`,
 	]);
-	assert.deepEqual(excerpt(log, undefined, 1), ["##[error]Process completed with exit code 1."]);
+	assert.ok(github.seconds() < 430, `ended ${github.seconds()} s after the push`);
+	const counted = github.requests.filter((r) => r.status !== 304).length;
+	assert.ok(counted <= 40, `${counted} requests counted against the limit`);
 });
 
-test("--workflow matches a run by name, file or path", () => {
-	const run = { name: "CI", path: ".github/workflows/ci.yml" } as Run;
-	assert.ok(wanted(run, []));
-	assert.ok(wanted(run, ["CI"]));
-	assert.ok(wanted(run, ["ci.yml"]));
-	assert.ok(!wanted(run, ["release.yml"]));
+test("only the pushed head is reported, whatever the pull request still says, and a new push is followed", async () => {
+	const github = fake((path, t) => {
+		if (path === "pulls/5")
+			return {
+				body: pull({ mergeable: t >= 20, head: { sha: t < 20 ? OLD : t < 65 ? HEAD : NEXT, ref: "topic", repo: { full_name: "o/r" } } }),
+			};
+		if (path === "git/ref/heads/topic") return { body: { object: { sha: t < 61 ? HEAD : NEXT } } };
+		if (path.startsWith(`actions/runs?head_sha=${OLD}`))
+			return { body: { workflow_runs: [run({ id: 9, head_sha: OLD, ...ended("failure", 0) })] } };
+		if (path.startsWith(`actions/runs?head_sha=${HEAD}`))
+			return { body: { workflow_runs: t < 10 ? [] : [run(t >= 62 ? ended("cancelled", 62) : {})] } };
+		if (path.startsWith(`actions/runs?head_sha=${NEXT}`))
+			return { body: { workflow_runs: [run({ id: 4, head_sha: NEXT, ...(t >= 120 ? ended("success", 120) : {}) })] } };
+		if (path.startsWith("actions/runs/9/jobs")) return { body: { jobs: [failedJob] } };
+		if (/^actions\/runs\/\d\/jobs/.test(path))
+			return { body: { jobs: [job(t >= 120 ? ended("success", 120) : t >= 62 && path.includes("/1/") ? ended("cancelled", 62) : {})] } };
+		if (path.includes("/check-runs")) return { body: { check_runs: [] } };
+		if (path.startsWith("actions/workflows")) return { body: { total_count: 1 } };
+		if (path.startsWith("commits/")) return { body: { sha: path.slice(8) } };
+	});
+	assert.equal(await main(["-R", "o/r", "--pr", "5"], github.world), 0);
+	assert.deepEqual(brief(github.events), [`head ${HEAD.slice(0, 10)}`, `head ${NEXT.slice(0, 10)}`, `done ci ${NEXT.slice(0, 10)}`]);
 });
 
-test("pagination follows rel=next only", () => {
-	const link = '<https://api.github.com/x?page=2>; rel="next", <https://api.github.com/x?page=5>; rel="last"';
-	assert.equal(nextLink(link), "https://api.github.com/x?page=2");
-	assert.equal(nextLink('<https://api.github.com/x?page=1>; rel="prev"'), null);
+/** A green pull request that nobody merges, changed by `over`. */
+const green =
+	(over: Json = {}, more: Answer = () => undefined): Answer =>
+	(path, t) =>
+		more(path, t) ??
+		(path === "pulls/5"
+			? { body: pull(over) }
+			: path === "git/ref/heads/topic"
+				? { body: { object: { sha: HEAD } } }
+				: path.startsWith("actions/runs?head_sha=")
+					? { body: { workflow_runs: [run(ended("success", -60))] } }
+					: path.includes("actions/runs?")
+						? { body: { workflow_runs: [] } }
+						: path.includes("/check-runs")
+							? { body: { check_runs: [] } }
+							: undefined);
+
+test("a pull request that GitHub shows late is waited for; one that never comes is not found", async () => {
+	const late = fake(green({}, (path, t) => (path === "pulls/5" && t < 5 ? missing : undefined)));
+	assert.equal(await main(["-R", "o/r", "--pr", "5"], late.world), 0);
+	const never = fake(() => missing);
+	assert.equal(await main(["-R", "o/r", "--pr", "5"], never.world), 3);
+	assert.equal(never.events.at(-1)?.conclusion, "not_found");
+	assert.ok(never.seconds() <= 60);
 });
 
-test("a commit's Actions runs are found from its check runs too, once each, other apps' checks ignored", () => {
-	const check = (details_url: string | null) => ({ details_url });
+test("a watch that can't get further ends at once and says why", async () => {
+	const noRuns = (path: string) => (path.startsWith("actions/runs?") ? { body: { workflow_runs: [] } } : undefined);
+	const merged = { state: "closed", merged: true, merged_at: at(-600), merge_commit_sha: MERGE };
+	const mainGreen = (path: string) =>
+		path.includes("event=push")
+			? { body: { workflow_runs: [run({ id: 2, event: "push", head_sha: MERGE, created_at: at(-590), ...ended("success", -500) })] } }
+			: undefined;
+	const cases: [string, string, Answer, number, number, RegExp][] = [
+		["ci", "conflict", green({ mergeable: false, mergeable_state: "dirty" }, noRuns), 6, 30, /conflict/],
+		["merged", "draft", green({ draft: true }), 6, 30, /draft/],
+		["merged", "closed", green({ state: "closed" }), 6, 30, /closed/],
+		["merged", "nobody merges", green({ mergeable_state: "blocked" }), 6, 360, /not merged.*blocked/],
+		[
+			"live",
+			"red main",
+			green(merged, (path) =>
+				path.includes("event=push")
+					? { body: { workflow_runs: [run({ id: 2, event: "push", head_sha: MERGE, ...ended("failure", -500) })] } }
+					: /runs\/2\/jobs/.test(path)
+						? { body: { jobs: [failedJob] } }
+						: undefined,
+			),
+			1,
+			90,
+			/main.*failed/,
+		],
+		[
+			"live",
+			"failed promotion",
+			green(
+				merged,
+				(path) =>
+					mainGreen(path) ??
+					(path.includes("ci-events.json")
+						? config({ branch: "deploy" })
+						: path.includes("event=workflow_run")
+							? {
+									body: {
+										workflow_runs: [
+											run({
+												id: 8,
+												name: "promote",
+												event: "workflow_run",
+												head_sha: MERGE,
+												created_at: at(-490),
+												...ended("failure", -480),
+											}),
+										],
+									},
+								}
+							: path === "git/ref/heads/deploy"
+								? { body: { object: { sha: DEPLOYED } } }
+								: path.startsWith("compare/")
+									? { body: { status: "behind" } }
+									: /runs\/8\/jobs/.test(path)
+										? { body: { jobs: [failedJob] } }
+										: undefined),
+			),
+			1,
+			90,
+			/promote/,
+		],
+		[
+			"live",
+			"no cluster access",
+			green(merged, (path) => mainGreen(path) ?? (path.includes("ci-events.json") ? config({ flux: true }) : undefined)),
+			6,
+			60,
+			/kubectl/,
+		],
+	];
+	for (const [until, name, answer, exit, within, why] of cases) {
+		const github = fake(answer);
+		assert.equal(await main(["-R", "o/r", "--pr", "5", "--until", until], github.world), exit, name);
+		assert.match(String(github.events.at(-1)?.why), why, name);
+		assert.ok(github.seconds() <= within, `${name} took ${github.seconds()} s`);
+	}
+});
+
+test("without a project file, live is green CI on the default branch, on the merge or a newer commit", async () => {
+	const push = (over: Json) => run({ event: "push", ...over });
+	const answer = green({ state: "closed", merged: true, merged_at: at(-600), merge_commit_sha: MERGE }, (path) => {
+		if (path === `compare/${MERGE}...${NEWER}`) return { body: { status: "ahead" } };
+		if (!path.includes("event=push")) return undefined;
+		return {
+			body: {
+				workflow_runs: [
+					push({ id: 3, head_sha: NEWER, ...ended("success", -400) }),
+					push({ id: 2, head_sha: MERGE, ...ended("cancelled", -500) }),
+				],
+			},
+		};
+	});
+	const github = fake(answer);
+	assert.equal(await main(["-R", "o/r", "--pr", "5", "--until", "live"], github.world), 0);
+	assert.deepEqual(github.events.at(-1), { event: "done", conclusion: "success", stage: "live", sha: NEWER.slice(0, 10) });
+});
+
+test("a commit pushed without a pull request is followed from the default branch on", async () => {
+	const github = fake((path) => {
+		if (path === `commits/${MERGE}/pulls`) return { body: [] };
+		if (path === `commits/${MERGE}`) return { body: { sha: MERGE, commit: { committer: { date: at(-600) } } } };
+		if (path === "repos/o/r") return { body: { default_branch: "main" } };
+		if (path === "git/ref/heads/main") return { body: { object: { sha: NEWER } } };
+		if (path === `compare/${MERGE}...${NEWER}`) return { body: { status: "ahead" } };
+		if (path.includes("event=push"))
+			return { body: { workflow_runs: [run({ event: "push", head_sha: MERGE, ...ended("success", -500) })] } };
+	});
+	assert.equal(await main(["-R", "o/r", "--sha", MERGE, "--until", "live"], github.world), 0);
+	assert.deepEqual(brief(github.events).at(-1), `done live ${MERGE.slice(0, 10)}`);
+});
+
+test("a pull request with auto-merge on is waited for as long as it takes", async () => {
+	const github = fake(green({ auto_merge: {}, mergeable_state: "blocked" }));
+	assert.equal(await main(["-R", "o/r", "--pr", "5", "--until", "merged", "--timeout", "900"], github.world), 4);
+	assert.match(String(github.events.at(-1)?.why), /auto-merge is on/);
+});
+
+test("a rollout is live only when every Kustomization is Ready on a commit with the change", () => {
+	const contains = (commit: string) => commit === NEWER;
+	const state = (...items: Json[]) => rollout(items as never, "deploy", contains).is;
+	const live = kustomization("apps", NEWER);
+	assert.equal(state(live), "passed");
+	assert.equal(state(live, kustomization("dns", DEPLOYED)), "pending");
+	assert.equal(state(live, kustomization("new", "", "Unknown", "Progressing")), "pending");
+	assert.equal(state(live, kustomization("dns", DEPLOYED, "False", "DependencyNotReady")), "pending");
+	assert.equal(state(live, kustomization("dns", DEPLOYED, "False", "HealthCheckFailed")), "failed");
+	assert.equal(state(live, { ...kustomization("off", DEPLOYED), spec: { suspend: true } }), "passed");
+	assert.equal(state(), "blocked");
+});
+
+test("a watch cut short continues with the same command and repeats nothing", async () => {
+	const answer = green({}, (path, t) => {
+		if (path.startsWith("actions/runs?head_sha=")) return { body: { workflow_runs: [run(t >= 200 ? ended("failure", 200) : {})] } };
+		if (path.startsWith("actions/runs/1/jobs"))
+			return {
+				body: { jobs: [failedJob, job({ id: 12, name: "e2e", ...(t >= 200 ? { ...ended("success", 200), completed_at: at(200) } : {}) })] },
+			};
+		if (path === "actions/jobs/11/logs") return { body: PARALLEL };
+		if (path.endsWith("/annotations?per_page=50")) return { body: [] };
+	});
+	const command = ["-R", "o/r", "--pr", "5", "--timeout", "100", "--log-dir", folder()];
+	const first = fake(answer, {}, 40);
+	assert.equal(await main(command, first.world), 4);
 	assert.deepEqual(
-		runIdsFromCheckRuns([
-			check("https://github.com/o/r/actions/runs/48641889244/job/149494408481"),
-			check("https://github.com/o/r/actions/runs/48641889244/job/149493387764"),
-			check("https://github.com/o/r/actions/runs/48641889300/job/1"),
-			check("https://ci.example/build/7"),
-			check(null),
-		]),
-		[48641889244, 48641889300],
+		first.events.map((e) => e.event),
+		["head", "job_failed", "done"],
 	);
+	assert.match(String(first.events.at(-1)?.why), /e2e/);
+	const second = fake(answer, {}, 150);
+	assert.equal(await main(command, second.world), 1);
+	assert.deepEqual(
+		second.events.map((e) => e.event),
+		["resumed", "done"],
+	);
+	assert.match(JSON.stringify(second.events[0]), /checks.*11\.log/);
 });
 
-test("rate limits wait as GitHub asks; other 403s are errors", () => {
-	assert.equal(rateLimitWait(429, new Headers({ "retry-after": "7" }), 0), 7000);
-	assert.equal(
-		rateLimitWait(403, new Headers({ "x-ratelimit-remaining": "0", "x-ratelimit-reset": "100" }), 90_000),
-		11_000,
-	);
-	assert.equal(rateLimitWait(403, new Headers(), 0), null);
-	assert.equal(rateLimitWait(200, new Headers({ "retry-after": "7" }), 0), null);
+test("GitHub's limits are obeyed, and the wait is said", async () => {
+	const reset = String((START + 900_000) / 1000);
+	const cases: [string, Reply, number][] = [
+		["retry-after", { status: 429, headers: { "retry-after": "30" }, body: {} }, 30],
+		["secondary", { status: 403, body: { message: "You have exceeded a secondary rate limit." } }, 60],
+		[
+			"spent",
+			{
+				status: 403,
+				headers: { "x-ratelimit-remaining": "0", "x-ratelimit-limit": "5000", "x-ratelimit-reset": reset },
+				body: { message: "API rate limit exceeded" },
+			},
+			900,
+		],
+		[
+			"nearly spent",
+			{ headers: { "x-ratelimit-remaining": "200", "x-ratelimit-limit": "5000", "x-ratelimit-reset": reset }, body: pull() },
+			900,
+		],
+	];
+	for (const [name, reply, seconds] of cases) {
+		const once = [reply];
+		const github = fake(green({}, () => once.pop()));
+		assert.equal(await main(["-R", "o/r", "--pr", "5"], github.world), 0, name);
+		const again = github.requests[1]?.t ?? 0;
+		assert.ok(again >= seconds && again <= seconds + 5, `${name}: asked again after ${again} s`);
+		assert.ok(
+			github.events.some((e) => e.event === "waiting"),
+			name,
+		);
+	}
 });
 
-test("one target at most", () => {
-	assert.throws(() => parse(["--sha", "abc1234", "--run", "1"]), /one of/);
-	assert.deepEqual(parse(["-w", "ci.yml", "-w", "CI"]).workflow, ["ci.yml", "CI"]);
+test("asking once answers where it stands, without waiting", async () => {
+	const github = fake(
+		green({}, (path) =>
+			path.startsWith("actions/runs?head_sha=")
+				? { body: { workflow_runs: [run({})] } }
+				: path.startsWith("actions/runs/1/jobs")
+					? { body: { jobs: [job({ status: "queued" }), job({ id: 12, name: "e2e" })] } }
+					: undefined,
+		),
+		{},
+		90,
+	);
+	assert.equal(await main(["-R", "o/r", "--pr", "5", "--status"], github.world), 0);
+	assert.deepEqual(github.events, [
+		{
+			event: "status",
+			pr: 5,
+			sha: HEAD.slice(0, 10),
+			stage: "ci",
+			state: "running",
+			why: "checks waiting 90 s for a runner; e2e running 90 s",
+		},
+	]);
+	assert.equal(github.seconds(), 90);
+});
+
+test("a missing login, permission or target ends in one line that names the fix", async () => {
+	const permission = fake(
+		green({}, (path) =>
+			path.startsWith("actions/runs")
+				? {
+						status: 403,
+						headers: { "x-accepted-github-permissions": "actions=read" },
+						body: { message: "Resource not accessible by personal access token" },
+					}
+				: undefined,
+		),
+	);
+	assert.equal(await main(["-R", "o/r", "--pr", "5"], permission.world), 69);
+	assert.match(String(permission.events.at(-1)?.why), /actions=read/);
+
+	const login = fake(() => missing, { env: {} });
+	assert.equal(await main(["-R", "o/r", "--pr", "5"], login.world), 69);
+	assert.match(String(login.events.at(-1)?.why), /GH_TOKEN/);
+
+	for (const [args, fix] of [
+		[["-R", "o/r"], /--pr/],
+		[["-R", "o/r", "--sha", "abc1234", "--run", "1"], /one of/],
+		[["-R", "o/r", "--pr", "5", "--until", "promoted"], /ci-events\.json/],
+		[["-R", "o/r", "--pr", "5", "--untill", "live"], /--untill/],
+	] as const) {
+		const usage = fake(green());
+		assert.equal(await main([...args], usage.world), 2, args.join(" "));
+		assert.match(usage.notes.join("\n"), fix);
+	}
+});
+
+test("the installed command starts, and says in one line when Node is too old", () => {
+	const command = join(import.meta.dirname, "ci-events.ts");
+	const help = spawnSync(command, ["--help"], { encoding: "utf8" });
+	assert.deepEqual([help.status, help.stderr], [0, ""]);
+	assert.match(help.stdout, /--until/);
+	const bin = folder();
+	writeFileSync(join(bin, "node"), "#!/bin/sh\necho v20.11.1\n", { mode: 0o755 });
+	const old = spawnSync(command, [], { encoding: "utf8", env: { PATH: `${bin}:/usr/bin:/bin` } });
+	assert.equal(old.status, 69);
+	assert.match(old.stderr, /^ci-events: Node v20\.11\.1 is too old: install Node 22\.18 .*\n$/);
 });
