@@ -389,7 +389,7 @@ class Watch {
 	/** The cluster's objects of these kinds; a verdict when they can't be read. */
 	async #cluster<T>(kinds: string): Promise<T[] | Verdict> {
 		try {
-			const args = ["get", kinds, "-A", "-o", "json", "--request-timeout=10s"];
+			const args = ["get", kinds, "-A", "-o", "json"];
 			const { items } = JSON.parse(await this.#world.exec("kubectl", args));
 			this.#kubectlFailures = 0;
 			return items;

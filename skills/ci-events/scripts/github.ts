@@ -38,6 +38,7 @@ const MINUTE = 60_000;
 /** How long a network failure or GitHub's 5xx answers are waited out: a resolver has dropped GitHub's name for 20 s. */
 const OUTAGE = 5 * MINUTE;
 const LONGEST_RETRY = 30_000;
+/** GitHub asks for an end after a number of tries, and for waits that double from a minute (`limitWait`): best practices, above. */
 const SECONDARY_TRIES = 5;
 /** Below this share of the hourly limit, the watch leaves the rest to others until the reset. */
 const RESERVE = 0.05;
@@ -113,7 +114,6 @@ export class Api {
 						"x-github-api-version": "2022-11-28",
 						...headers,
 					},
-					signal: AbortSignal.timeout(MINUTE),
 				});
 				const text = await response.text();
 				const limit = Number(response.headers.get("x-ratelimit-limit"));
