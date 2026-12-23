@@ -1,0 +1,4 @@
+interface:
+  display_name: "Game Scripting Language"
+  short_description: "Design and implement scripting languages for games"
+  default_prompt: "Use $game-scripting-language to design a quest language and implement one playable rule with tests."
