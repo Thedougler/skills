@@ -7,7 +7,7 @@ const STAMP = /^\uFEFF?(\d{4}-\d\d-\d\dT[\d:.]+Z) ?/;
 const LABEL = /^(?:\[([\w@./:-]+)\]|([\w@./-]+:[\w-]+):|(#\d+)) ?/;
 /** A task's own last word: it says that the task failed, never why. */
 const TRAILER =
-	/^(?:ERROR task failed|ERROR: process .* did not complete|exited with (?:status|code) \d+|Finished in \S+)|Process completed with exit code|ELIFECYCLE|Command failed with exit code/;
+	/^(?:ERROR task failed|ERROR: process .* did not complete|exited with (?:status|code) \d+|Finished in \S+)|Process completed with exit code|ELIFECYCLE|Command failed with exit code|The process '.*' failed with exit code/;
 const TASK_FAILED = /^(?:ERROR\b|exited with (?:status|code) [1-9])/;
 /** One line per failed test, as test runners print at the end. */
 const SUMMARY = /^(?:FAILED|ERROR) \S+(?:::| - )|^FAIL:? \S|^--- FAIL: |^\s*[✘✖×●] (?!\d)|^not ok \d|^test .* \.\.\. FAILED/;
@@ -33,8 +33,8 @@ export interface Cause {
 
 export const plain = (log: string) => log.replace(ANSI, "");
 
-/** The step's own lines up to its error, without the script GitHub echoes first. */
-function stepLines(log: string, step: StepTimes | undefined): string[] {
+/** The step's own lines up to its error, without the script GitHub echoes first, and the errors it reported itself. */
+function stepLines(log: string, step: StepTimes | undefined): { printed: string[]; reported: string[] } {
 	const from = Date.parse(step?.started_at ?? "");
 	const to = Date.parse(step?.completed_at ?? "") + 1000; // GitHub gives a step's times to the second.
 	const all = plain(log)
@@ -45,19 +45,26 @@ function stepLines(log: string, step: StepTimes | undefined): string[] {
 		});
 	const own = all.filter((line) => line.at >= from && line.at < to);
 	const texts = (own.length > 0 ? own : all).map((line) => line.text);
-	const end = texts.findLastIndex((text) => text.startsWith("##[error]"));
-	const kept: string[] = [];
+	// The steps beside this one can share its first and last second: it ends at its exit line and begins at its `Run` line.
+	const exit = texts.findIndex((text) => text.startsWith("##[error]Process completed with exit code"));
+	const end = exit === -1 ? texts.findLastIndex((text) => text.startsWith("##[error]")) : exit;
+	const upToError = end === -1 ? texts : texts.slice(0, end + 1);
+	const start = upToError.findLastIndex((text) => text.startsWith("##[group]Run "));
+	const printed: string[] = [];
+	const reported: string[] = [];
 	let echoed = false;
-	for (const text of end === -1 ? texts : texts.slice(0, end + 1)) {
+	for (const text of upToError.slice(Math.max(start, 0))) {
 		if (text.startsWith("##[group]Run ")) echoed = true;
 		else if (text.startsWith("##[endgroup]")) echoed = false;
-		else if (!echoed && !/^##\[(?:group|start-action|end-action|debug)/.test(text)) kept.push(text.replace(/^##\[error\]/, ""));
+		else if (text.startsWith("##[error]")) reported.push(text.slice("##[error]".length));
+		else if (!echoed && !/^##\[(?:group|start-action|end-action|debug)/.test(text)) printed.push(text);
 	}
-	return kept;
+	return { printed, reported: reported.filter((text) => !TRAILER.test(text)).map((text) => text.slice(0, LONGEST)) };
 }
 
 export function cause(log: string, step: StepTimes | undefined, most: number): Cause {
-	const lines = stepLines(log, step).map((text) => {
+	const { printed, reported } = stepLines(log, step);
+	const lines = printed.map((text) => {
 		const label = LABEL.exec(text);
 		return { label: label ? (label[1] ?? label[2] ?? label[3] ?? "") : "", text, bare: text.slice(label?.[0].length ?? 0) };
 	});
@@ -74,5 +81,6 @@ export function cause(log: string, step: StepTimes | undefined, most: number): C
 		if (!ERROR.test(text) || FINE.test(text)) return;
 		for (const near of texts.slice(i, i + 1 + LINES_AFTER)) picked.add(near);
 	});
-	return { tasks, lines: picked.size > 0 ? [...picked].slice(0, most) : texts.slice(-most) };
+	const told = picked.size > 0 ? [...picked] : texts.slice(-Math.max(most - reported.length, 1));
+	return { tasks, lines: [...new Set([...reported, ...told])].slice(0, most) };
 }

@@ -175,6 +175,28 @@ test("a failure names its cause first, also when tasks print in parallel or no l
 
 	const silent = cause("[a] one\n[b] fine\n[a] help: pin this action\n[a] exited with status 13\n[a] ERROR task failed", undefined, 20);
 	assert.deepEqual(silent.lines, ["one", "help: pin this action"]);
+
+	// skills-src job 158175630784: GitHub times steps to the second, and the checkout ended in the second this one ran.
+	// The upload after it is from a job whose next step failed in that second too.
+	const sameSecond = cause(
+		[
+			"2026-12-23T00:40:26.2839356Z Removing credentials config '/home/runner/_work/_temp/git-credentials.config'",
+			"2026-12-23T00:40:26.2860945Z ##[endgroup]",
+			"2026-12-23T00:40:26.3617085Z ##[group]Run if git grep -nE '^(<<<<<<<|>>>>>>>)( |$)'; then",
+			'2026-12-23T00:40:26.3624144Z   echo "::error::Resolve the conflict markers listed above."',
+			"2026-12-23T00:40:26.3696619Z ##[endgroup]",
+			"2026-12-23T00:40:26.4021674Z AGENTS.md:5:<<<<<<< before updating",
+			"2026-12-23T00:40:26.4087213Z ##[error]Resolve the conflict markers listed above.",
+			"2026-12-23T00:40:26.4117401Z ##[error]Process completed with exit code 1.",
+			"2026-12-23T00:40:26.4500000Z ##[group]Run actions/upload-artifact@v7",
+			"2026-12-23T00:40:26.4500000Z ##[endgroup]",
+			"2026-12-23T00:40:26.4600000Z ##[error]Failed to CreateArtifact: Artifact storage quota has been hit.",
+			"2026-12-23T00:40:26.4894869Z Post job cleanup.",
+		].join("\n"),
+		{ started_at: "2026-12-23T00:40:26Z", completed_at: "2026-12-23T00:40:26Z" },
+		20,
+	);
+	assert.deepEqual(sameSecond.lines, ["Resolve the conflict markers listed above.", "AGENTS.md:5:<<<<<<< before updating"]);
 });
 
 const kustomization = (name: string, revision: string, ready = "True", reason = "ReconciliationSucceeded"): Json => ({
