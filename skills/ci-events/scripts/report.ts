@@ -14,8 +14,6 @@ export interface Merge {
 /** Where the watch stands: what a call that continues this one needs. */
 export interface Place {
 	stage: Stage;
-	/** When this stage, or this head, began: the start of every "nothing happened for". */
-	since: number;
 	head: string;
 	merge: Merge | null;
 }
@@ -41,18 +39,17 @@ export class Report {
 	readonly #world: World;
 	readonly #file: string;
 	readonly #place: Place;
-	/** Asked once: only failures are told beside the answer, and nothing is remembered. */
-	readonly #once: boolean;
+	readonly #mode: "watch" | "status" | "once";
 	/** What was told, by key; the value sums a failure up for a later call. */
 	#told: Record<string, string> = {};
 	readonly folder: string;
 
-	constructor(world: World, folder: string, name: string, place: Place, once: boolean) {
+	constructor(world: World, folder: string, name: string, place: Place, mode: "watch" | "status" | "once") {
 		this.#world = world;
 		this.folder = folder;
 		this.#file = join(folder, `${name.replace(/[^\w.-]/g, "_")}.state.json`);
 		this.#place = place;
-		this.#once = once;
+		this.#mode = mode;
 	}
 
 	print(event: string, fields: object) {
@@ -67,7 +64,7 @@ export class Report {
 	async tell(keys: string | string[], event: string, fields: object, summary = "") {
 		const fresh = [keys].flat().filter((key) => !this.told(key));
 		if (fresh.length === 0) return;
-		if (!this.#once || event === "job_failed") this.print(event, fields);
+		if (this.#mode !== "status" || event === "job_failed") this.print(event, fields);
 		for (const key of fresh) this.#told[key] = summary;
 		await this.remember();
 	}
@@ -86,7 +83,7 @@ export class Report {
 	}
 
 	async remember() {
-		if (this.#once) return;
+		if (this.#mode !== "watch") return;
 		const memory: Memory = { ...this.#place, at: this.#world.now(), told: this.#told };
 		try {
 			await mkdir(this.folder, { recursive: true });
@@ -98,7 +95,7 @@ export class Report {
 
 	/** Continue where a call that was cut short stopped, when its stage is still one of `stages`. */
 	async recall(stages: readonly Stage[]) {
-		if (this.#once) return;
+		if (this.#mode !== "watch") return;
 		let memory: Memory;
 		try {
 			memory = JSON.parse(await readFile(this.#file, "utf8"));
@@ -114,6 +111,6 @@ export class Report {
 	}
 
 	async forget() {
-		await rm(this.#file, { force: true }).catch(() => {});
+		if (this.#mode === "watch") await rm(this.#file, { force: true }).catch(() => {});
 	}
 }

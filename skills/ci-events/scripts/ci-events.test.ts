@@ -262,7 +262,7 @@ test("one command follows a change from push to live, through a cancelled run on
 		},
 	);
 	assert.equal(await main(["-R", "o/r", "--pr", "5", "--until", "live"], github.world), 0);
-	assert.deepEqual(brief(github.events), [
+	assert.deepEqual(brief(github.events.filter((event) => event.event !== "waiting")), [
 		`head ${HEAD.slice(0, 10)}`,
 		"queued checks",
 		`passed ci ${HEAD.slice(0, 10)}`,
@@ -282,8 +282,8 @@ test("only the pushed head is reported, whatever the pull request still says, an
 			return {
 				body: pull({ mergeable: t >= 20, head: { sha: t < 20 ? OLD : t < 65 ? HEAD : NEXT, ref: "topic", repo: { full_name: "o/r" } } }),
 			};
-		// The branch shows a push about a second late, the pull request later still.
-		if (path === "git/ref/heads/topic") return { body: { object: { sha: t < 2 ? OLD : t < 61 ? HEAD : NEXT } } };
+		// The branch has the pushed head before the pull request's cached head catches up.
+		if (path === "git/ref/heads/topic") return { body: { object: { sha: t < 61 ? HEAD : NEXT } } };
 		if (path.startsWith(`actions/runs?head_sha=${OLD}`))
 			return { body: { workflow_runs: [run({ id: 9, head_sha: OLD, ...ended("failure", 0) })] } };
 		if (path.startsWith(`actions/runs?head_sha=${HEAD}`))
@@ -298,7 +298,9 @@ test("only the pushed head is reported, whatever the pull request still says, an
 		if (path.startsWith("commits/")) return { body: { sha: path.slice(8) } };
 	});
 	assert.equal(await main(["-R", "o/r", "--pr", "5"], github.world), 0);
-	assert.deepEqual(brief(github.events), [`head ${HEAD.slice(0, 10)}`, `head ${NEXT.slice(0, 10)}`, `done ci ${NEXT.slice(0, 10)}`]);
+	assert.deepEqual(brief(github.events.filter((event) => event.event !== "waiting")), [
+		`head ${HEAD.slice(0, 10)}`, `head ${NEXT.slice(0, 10)}`, `done ci ${NEXT.slice(0, 10)}`,
+	]);
 });
 
 /** A green pull request that nobody merges, changed by `over`. */
@@ -318,13 +320,48 @@ const green =
 							? { body: { check_runs: [] } }
 							: undefined);
 
-test("a pull request that GitHub shows late is waited for; one that never comes is not found", async () => {
-	const late = fake(green({}, (path, t) => (path === "pulls/5" && t < 5 ? missing : undefined)));
-	assert.equal(await main(["-R", "o/r", "--pr", "5"], late.world), 0);
-	const never = fake(() => missing);
-	assert.equal(await main(["-R", "o/r", "--pr", "5"], never.world), 3);
-	assert.equal(never.events.at(-1)?.conclusion, "not_found");
-	assert.ok(never.seconds() <= 60);
+test("a pull request event wakes the watch before the next poll", async () => {
+	let wake: (() => void) | undefined;
+	let merged = false;
+	let listening = false;
+	const github = fake(green({}, (path) => path === "pulls/5" && merged
+		? { body: pull({ state: "closed", merged, merged_at: at(0), merge_commit_sha: MERGE }) }
+		: undefined), {
+		listen: (_repo: string, _pr: string, changed: () => void) => {
+			wake = changed;
+			listening = true;
+			return () => { listening = false; };
+		},
+		sleep: async (_ms: number, signal: AbortSignal) => {
+			merged = true;
+			wake?.();
+			assert.ok(signal.aborted, "the event must interrupt the scheduled poll");
+		},
+	});
+	assert.equal(await main(["-R", "o/r", "--pr", "5", "--until", "merged"], github.world), 0);
+	assert.equal(github.events.at(-1)?.sha, MERGE.slice(0, 10));
+	assert.equal(github.seconds(), 0);
+	assert.equal(listening, false);
+});
+
+test("a missing pull request ends at GitHub's not-found response", async () => {
+	const github = fake(() => missing);
+	assert.equal(await main(["-R", "o/r", "--pr", "5"], github.world), 3);
+	assert.equal(github.events.at(-1)?.conclusion, "not_found");
+	assert.equal(github.seconds(), 0);
+});
+
+test("--once reports why the exact SHA is pending without polling or resolving a pull request", async () => {
+	const github = fake((path) => {
+		if (path.startsWith(`actions/runs?head_sha=${HEAD}`)) return { body: { workflow_runs: [run({})] } };
+		if (path.startsWith("actions/runs/1/jobs")) return { body: { jobs: [job({ name: "checks" })] } };
+		throw new Error(`unexpected request: ${path}`);
+	});
+	assert.equal(await main(["-R", "o/r", "--sha", HEAD, "--once", "--verbose"], github.world), 4);
+	assert.deepEqual(brief(github.events), [`head ${HEAD.slice(0, 10)}`, `run ${HEAD}`, `done ci ${HEAD.slice(0, 10)}`]);
+	assert.equal(github.events.at(-1)?.conclusion, "pending");
+	assert.match(String(github.events.at(-1)?.why), /checks running/);
+	assert.equal(github.seconds(), 0);
 });
 
 test("a watch that can't get further ends at once and says why", async () => {
@@ -338,7 +375,6 @@ test("a watch that can't get further ends at once and says why", async () => {
 		["ci", "conflict", green({ mergeable: false, mergeable_state: "dirty" }, noRuns), 6, 30, /conflict/],
 		["merged", "draft", green({ draft: true }), 6, 30, /draft/],
 		["merged", "closed", green({ state: "closed" }), 6, 30, /closed/],
-		["merged", "nobody merges", green({ mergeable_state: "blocked" }), 6, 360, /not merged.*blocked/],
 		[
 			"live",
 			"red main",
@@ -512,16 +548,15 @@ test("a stage that ran for more than five minutes is not given up in the moment 
 	assert.deepEqual(ends, Object.fromEntries(cases.map(([name, , , end]) => [name, end])));
 });
 
-test("a cancelled run on main that nothing replaces ends the watch five minutes after it", async () => {
+test("a cancelled run on main remains pending until a replacement appears", async () => {
 	const answer = green({ state: "closed", merged: true, merged_at: at(0), merge_commit_sha: MERGE }, (path, t) => {
 		if (path.includes("event=push"))
 			return { body: { workflow_runs: [run({ id: 2, event: "push", head_sha: MERGE, ...(t >= 401 ? ended("cancelled", 401) : {}) })] } };
 		if (path.startsWith("actions/runs/2/jobs")) return { body: { jobs: [] } };
 	});
 	const github = fake(answer);
-	assert.equal(await main(["-R", "o/r", "--pr", "5", "--until", "live"], github.world), 6);
+	assert.equal(await main(["-R", "o/r", "--pr", "5", "--until", "live", "--timeout", "800"], github.world), 4);
 	assert.match(String(github.events.at(-1)?.why), /cancelled/);
-	assert.ok(github.seconds() >= 701 && github.seconds() <= 740, `ended ${github.seconds()} s after the push`);
 });
 
 test("a commit pushed without a pull request is followed from the default branch on", async () => {
@@ -586,14 +621,14 @@ test("a project that ships an image is live once its workloads run a release wit
 			/^undefined$/,
 			[1000, 1060],
 		],
-		["the change builds no image", [push({ id: 2 })], () => [deployment("app", release(DEPLOYED))], 0, /nothing to roll out/, [60, 120]],
+		["the change builds no image", [push({ id: 2 })], () => [deployment("app", release(DEPLOYED))], 0, /nothing to roll out/, [0, 0]],
 		[
 			"its image build failed, and a newer commit is green",
 			[push({ id: 4, head_sha: NEWER }), image(ended("failure", 50)), push({ id: 2 })],
 			() => [deployment("app", release(DEPLOYED))],
 			1,
 			/image\.yml/,
-			[60, 120],
+			[0, 0],
 		],
 		[
 			"its pods don't start",
@@ -601,16 +636,16 @@ test("a project that ships an image is live once its workloads run a release wit
 			() => [deployment("app", release(MERGE), { updatedReplicas: 1, conditions: [stuck] })],
 			1,
 			/app.*it timed out progressing/,
-			[60, 120],
+			[0, 0],
 		],
-		["nothing runs the image", [push({ id: 2 }), image()], () => [], 6, /no release of ghcr\.io\/o\/app/, [60, 120]],
+		["nothing runs the image", [push({ id: 2 }), image()], () => [], 6, /no release of ghcr\.io\/o\/app/, [0, 0]],
 		[
 			"the release never arrives",
 			[push({ id: 2 }), image()],
 			() => [deployment("app", release(DEPLOYED))],
-			6,
+			4,
 			new RegExp(`app runs ${release(DEPLOYED)}`),
-			[3600, 3800],
+			[4000, 4000],
 		],
 	];
 	for (const [name, runs, workloads, exit, why, [from, to]] of cases) {
@@ -624,7 +659,7 @@ test("a project that ships an image is live once its workloads run a release wit
 			}),
 			{ exec: async () => JSON.stringify({ items: [...always, ...workloads(github.seconds())] }) },
 		);
-		assert.equal(await main(["-R", "o/r", "--pr", "5", "--until", "live"], github.world), exit, name);
+		assert.equal(await main(["-R", "o/r", "--pr", "5", "--until", "live", "--timeout", "4000"], github.world), exit, name);
 		assert.equal(github.events.at(-1)?.stage, "live", name);
 		assert.match(String(github.events.at(-1)?.why), why, name);
 		assert.ok(github.seconds() >= from && github.seconds() <= to, `${name} ended after ${github.seconds()} s`);
@@ -696,6 +731,61 @@ test("GitHub's limits are obeyed, and the wait is said", async () => {
 			github.events.some((e) => e.event === "waiting"),
 			name,
 		);
+	}
+});
+
+const TEXT_FILTER = `on:
+  push:
+    branches: [main]
+    paths-ignore: &text
+      - "*.md"
+      - "**/README.md"
+      - "**/AGENTS.md"
+      - "**/CLAUDE.md"
+      - docs/**
+      - .agents/**
+      - .claude/**
+      - .omp/**
+      - .impeccable/**
+      - .vscode/**
+      - LICENSE
+  pull_request:
+    paths-ignore: *text
+  workflow_dispatch:
+`;
+
+test("a verified text-only change skips CI and follows the merge without waiting for a deployment", async () => {
+	const page2 = "https://api.github.com/repos/o/r/pulls/5/files?per_page=100&page=2";
+	const docs = { filename: "docs/help.md", status: "modified" };
+	const readme = { filename: "README.md", status: "modified" };
+	const answer = (last: Json, workflow = TEXT_FILTER): Answer => (path, t) => {
+		if (path.startsWith("contents/.github/workflows/ci.yml?ref="))
+			return { body: { content: Buffer.from(workflow).toString("base64") } };
+		if (path === "contents/.github/ci-events.json") return config({ branch: "deploy", flux: true });
+		if (path === "git/ref/heads/deploy") return { body: { object: { sha: DEPLOYED } } };
+		if (path === `compare/${MERGE}...${DEPLOYED}`) return { body: { status: "behind" } };
+		if (path === "pulls/5") return { body: pull({
+			changed_files: 2,
+			...(t >= 10 ? { state: "closed", merged: true, merge_commit_sha: MERGE, merged_at: at(10) } : {}),
+		}) };
+		if (path === "pulls/5/files?per_page=100") return { headers: { link: `<${page2}>; rel="next"` }, body: [docs] };
+		if (path.endsWith("&page=2")) return { body: [last] };
+		if (path === "git/ref/heads/topic") return { body: { object: { sha: HEAD } } };
+		if (path === `commits/${MERGE}?per_page=100`) return { body: { files: [docs, last] } };
+		if (path.startsWith("actions/runs?")) return { body: { workflow_runs: [] } };
+	};
+	const watched = fake(answer(readme));
+	assert.equal(await main(["-R", "o/r", "--pr", "5", "--until", "live"], watched.world), 0);
+	assert.match(String(watched.events.find((event) => event.event === "passed" && event.stage === "ci")?.why), /paths-ignore/);
+	assert.match(String(watched.events.at(-1)?.why), /no deploy needed/);
+	for (const [file, workflow] of [
+		[{ filename: "nested/notes.md", status: "added" }, TEXT_FILTER],
+		[{ ...readme, status: "renamed", previous_filename: "src/code.ts" }, TEXT_FILTER],
+		[readme, TEXT_FILTER.replace("paths-ignore: *text", "")],
+	] as const) {
+		const pending = fake(answer(file, workflow));
+		assert.equal(await main(["-R", "o/r", "--pr", "5", "--once"], pending.world), 4);
+		assert.equal(pending.events.at(-1)?.conclusion, "pending");
 	}
 });
 

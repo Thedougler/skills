@@ -24,7 +24,7 @@ export interface Pending {
 /** What a stage says when asked. */
 export type Verdict =
 	| Pending
-	| { is: "passed"; sha?: string; runs?: number; kustomizations?: number; workloads?: number; why?: string }
+	| { is: "passed"; sha?: string; runs?: number; kustomizations?: number; workloads?: number; why?: string; skipped?: true }
 	| { is: "failed"; why: string; next?: string; conclusion?: "cancelled" }
 	| { is: "blocked"; why: string; next?: string }
 	| { is: "no_run"; why: string };
@@ -48,6 +48,7 @@ Target (default: the local HEAD commit):
                              promoted  the project's deploy branch contains the change
                              live      the project's rollout runs the change
   --status                 say once where the target stands on the way to live, without waiting
+  --once                   report the selected stage without polling; exit 4 while it is pending
 
 Options:
   -R, --repo <owner/repo>  repository (default: GH_REPO, GITHUB_REPOSITORY, else the git remote)
@@ -56,7 +57,7 @@ Options:
       --timeout <s>        end after this long with exit 4; the same command then continues
                            without repeating what it reported (default: no limit)
       --interval <s>       seconds between looks (default 10); slower when GitHub's limit runs low
-      --settle <s>         wait this long after the last run for runs it starts (default 10)
+      --settle <s>         optional caller-supplied delay after the last run (default 0)
       --lines <n>          most lines in a failure's cause (default 20)
       --log-dir <dir>      where failed jobs' logs go (default: the temporary folder)
       --config <file>      use this file instead of the project's .github/ci-events.json
@@ -69,14 +70,14 @@ Events:
   step_failed  a step failed and its job still runs
   job_failed   cause (the lines that name it), tasks (which failed), log (the whole log, for grep)
   passed       a stage before the last one passed: stage, sha
-  waiting      waiting secs for GitHub's limits or for GitHub to be reachable
+  waiting      for a change in state, GitHub's limits, or GitHub to be reachable
   resumed      this call continues one that was cut short after failures: reported (those it told)
   status       the answer of --status: stage, state, why
   done         conclusion, stage, sha, why, next (a command that helps)
   tool_error   ci-events itself broke
 
 Exit: 0 passed (or --status answered), 1 failed or cancelled, 2 usage, 3 nothing to follow (not
-found, or no run), 4 --timeout reached, 6 blocked until someone acts, 69 GitHub, the login or Node
+found, or no run), 4 --timeout reached or --once pending, 6 blocked until someone acts, 69 GitHub, the login or Node
 is unavailable, 70 ci-events itself broke.
 
 What live means is the project's .github/ci-events.json on its default branch. Without it, live is
@@ -92,7 +93,8 @@ contents=read and pull_requests=read.
 
 Examples:
   ci-events --pr 123
-  ci-events --pr 123 --until live --timeout 240
+  ci-events --pr 123 --until live
+  ci-events --sha <sha> --once --verbose
   ci-events --pr 123 --status
   git push && ci-events --fail-fast
   ci-events -R owner/repo --run 45891222792 -v`;
@@ -106,6 +108,7 @@ export interface Options {
 	repo?: string;
 	until: Stage;
 	status: boolean;
+	once: boolean;
 	workflow: string[];
 	failFast: boolean;
 	/** Times are in milliseconds. */
@@ -134,11 +137,12 @@ const FLAGS = {
 	repo: { type: "string", short: "R" },
 	until: { type: "string", default: "ci" },
 	status: { type: "boolean", default: false },
+	once: { type: "boolean", default: false },
 	workflow: { type: "string", short: "w", multiple: true },
 	"fail-fast": { type: "boolean", default: false },
 	timeout: { type: "string" },
 	interval: { type: "string", default: "10" },
-	settle: { type: "string", default: "10" },
+	settle: { type: "string", default: "0" },
 	lines: { type: "string", default: "20" },
 	"log-dir": { type: "string" },
 	config: { type: "string" },
@@ -178,6 +182,7 @@ export function parse(args: string[]): Options {
 		repo,
 		until: stage,
 		status: values.status,
+		once: values.once,
 		workflow: values.workflow ?? [],
 		failFast: values["fail-fast"],
 		timeout: values.timeout === undefined ? Number.POSITIVE_INFINITY : atLeast(1, "timeout", values.timeout) * 1000,

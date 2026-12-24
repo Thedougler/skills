@@ -34,9 +34,9 @@ Start one watch per change and keep working. Start it straight after the push: i
   bash {command: "ci-events --pr 123 --until live", timeout: 0, notify: "\"event\":\"(job_failed|done|tool_error)\""}
   ```
 
-- **It doesn't:** run it in the foreground with `--timeout` a little below your command limit (`--timeout 240` for five minutes). On exit 4, run the same command again: it continues and repeats nothing.
+- **It doesn't:** run it in the foreground. If your harness has a command limit, set `--timeout` from that limit. On exit 4 with `conclusion: "timeout"`, run the same command again: it continues without repeating failures.
 
-Use `--status` for a single answer: to report where a change stands, or to pick up one that nobody is watching. To wait, run the watch instead of repeating `--status`.
+Use `--status` for a single answer on the way to live. Use `--once` for the selected stage's usual JSON events without polling, for example `ci-events --sha <sha> --once --verbose` for one commit's CI and job details. To wait, run the watch instead of repeating either flag.
 
 The watch runs in the session that delivers the change. A subagent reports its pull request and ends.
 
@@ -49,8 +49,8 @@ The watch runs in the session that delivers the change. A subagent reports its p
 | `done`, exit 0 | The stage you asked for has passed. With the default `--until ci`, that means green, not merged. |
 | `done`, exit 1 | CI, the default branch or a promotion failed. `why` says which. After the fix, start the watch again. |
 | `done`, exit 3 | There was nothing to follow. `why` says whether the target is missing or no workflow ran for it. |
-| `done`, exit 4 | `--timeout` ended the watch, not the change. Run the same command again to go on. |
-| `done`, exit 6 | Waiting longer won't help. `why` names what blocks it: a draft, a conflict, nobody merging, or a rollout this machine can't see. Clear that, or report it. `next`, when present, is a command that helps. |
+| `done`, exit 4 | `timeout` means `--timeout` ended the watch, not the change. Run the same command again to go on. `pending` means `--once` found the stage unfinished. |
+| `done`, exit 6 | `why` names what blocks the watch: a draft, a conflict, or a rollout this machine can't see. Clear that, or report it. `next`, when present, is a command that helps. |
 | `done`, exit 69 | `why` names what is missing: the login, a permission or GitHub itself. |
 | `status`, exit 0 | Read `stage`, `state` and `why`. Exit 0 means that it answered, not that the change passed. |
 | `head`, `passed`, `queued`, `waiting` | Nothing. They say which commit is followed, which stage has passed, and that the watch waits for a runner or for GitHub. |
@@ -63,7 +63,7 @@ You are done when the watch has ended and you have acted on its `done` line.
 
 ## Tell it what live means
 
-Without configuration, live means that CI passed on the default branch, on the merge commit or a newer one. So a project that deploys anywhere needs `.github/ci-events.json` on its default branch, or `live` comes before the rollout. The file takes one of two forms.
+Without configuration, live means that CI passed on the default branch, on the merge commit or a newer one. When no push run exists and the template CI filter excludes the entire change, no deployment is needed. A project that deploys anywhere needs `.github/ci-events.json` on its default branch, or `live` comes before the rollout. The file takes one of two forms.
 
 A project whose repository Flux applies:
 

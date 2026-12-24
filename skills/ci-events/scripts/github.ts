@@ -11,8 +11,10 @@ export interface World {
 	fetch: (url: string, init?: RequestInit) => Promise<Response>;
 	/** A command's stdout; rejects when it fails, with `code: "ENOENT"` when it does not exist. */
 	exec: (command: string, args: string[]) => Promise<string>;
+	/** Wake the watcher when the pull request changes or its event stream attaches. */
+	listen?: (repo: string, pr: string, wake: () => void) => () => void;
 	now: () => number;
-	sleep: (ms: number) => Promise<unknown>;
+	sleep: (ms: number, signal?: AbortSignal) => Promise<unknown>;
 	random: () => number;
 	print: (line: string) => void;
 	note: (line: string) => void;
@@ -35,9 +37,6 @@ export class Unavailable extends Error {}
 export class TimeUp extends Error {}
 
 const MINUTE = 60_000;
-/** How long a network failure or GitHub's 5xx answers are waited out: a resolver has dropped GitHub's name for 20 s. */
-const OUTAGE = 5 * MINUTE;
-const LONGEST_RETRY = 30_000;
 /** GitHub asks for an end after a number of tries, and for waits that double from a minute (`limitWait`): best practices, above. */
 const SECONDARY_TRIES = 5;
 /** Below this share of the hourly limit, the watch leaves the rest to others until the reset. */
@@ -70,6 +69,8 @@ export class Api {
 	deadline = Number.POSITIVE_INFINITY;
 	/** Stop at `RESERVE` until the limit resets. */
 	reserves = true;
+	/** Null for a single look; otherwise use the watch's poll interval until GitHub answers again. */
+	retryInterval: number | null = null;
 	/** Counts the answers that differed from the one before. */
 	changes = 0;
 	/** The share of the hourly limit that is left, 0 to 1. */
@@ -84,10 +85,17 @@ export class Api {
 	}
 
 	/** Sleep, but not past the deadline. */
-	async pause(ms: number): Promise<void> {
+	async pause(ms: number, signal?: AbortSignal): Promise<void> {
 		const left = this.deadline - this.#world.now();
-		await this.#world.sleep(Math.max(Math.min(ms, left), 0));
-		if (ms >= left) throw new TimeUp();
+		if (left <= 0) throw new TimeUp();
+		if (!signal?.aborted && ms > 0) {
+			try {
+				await this.#world.sleep(Math.min(ms, left), signal);
+			} catch (error) {
+				if (!signal?.aborted) throw error;
+			}
+		}
+		if (!signal?.aborted && ms >= left) throw new TimeUp();
 	}
 
 	async #wait(reason: string, ms: number) {
@@ -97,9 +105,9 @@ export class Api {
 
 	async #fetch(url: string, headers: Record<string, string>): Promise<{ response: Response; text: string }> {
 		const what = `GET ${url.replace(`${this.#base}/`, "")}`;
-		const started = this.#world.now();
 		let limits = 0;
-		for (let attempt = 1; ; attempt++) {
+		let reported = false;
+		for (;;) {
 			if (this.reserves && this.left < RESERVE && this.#reset > this.#world.now()) {
 				await this.#wait("GitHub's hourly limit is nearly spent", this.#reset - this.#world.now() + 1000);
 				this.left = 1;
@@ -125,6 +133,7 @@ export class Api {
 				const message = /"message":\s*"([^"]*)/.exec(text)?.[1] ?? "";
 				const wait = limitWait(response, message, limits, this.#world.now());
 				if (wait !== null) {
+					if (this.retryInterval === null) throw new Unavailable(`GitHub's rate limit: ${what} ${message}`);
 					if (limits++ >= SECONDARY_TRIES) throw new Unavailable(`GitHub keeps refusing: ${message || "rate limited"}`);
 					await this.#wait("GitHub's rate limit", wait);
 					this.left = 1;
@@ -140,10 +149,11 @@ export class Api {
 				const reason = error instanceof Error ? (error.cause ?? error) : error;
 				failure = reason instanceof Error ? reason.message : String(reason);
 			}
-			if (this.#world.now() - started >= OUTAGE) throw new Unavailable(`GitHub can't be reached: ${what} ${failure}`);
-			const wait = Math.min(2000 * attempt, LONGEST_RETRY);
-			if (attempt === 3) await this.#wait(`GitHub to be reachable (${failure})`, wait);
-			else await this.pause(wait);
+			const reason = `GitHub can't be reached: ${what} ${failure}`;
+			if (this.retryInterval === null) throw new Unavailable(reason);
+			if (reported) await this.pause(this.retryInterval);
+			else await this.#wait(reason, this.retryInterval);
+			reported = true;
 		}
 	}
 
@@ -179,12 +189,11 @@ export class Api {
 	}
 
 	/** Every page of a list, whose items are under `key`. */
-	async list<T>(path: string, key: string, maxAge = 0): Promise<T[]> {
+	async list<T>(path: string, key?: string, maxAge = 0): Promise<T[]> {
 		const items: T[] = [];
 		for (let url: string | null = path; url; ) {
 			const { body, next } = await this.#answer(url, maxAge);
-			const page = body as Record<string, T[]>; // GitHub's documented shape of a list.
-			items.push(...(page[key] ?? []));
+			items.push(...(key === undefined ? (body as T[]) : ((body as Record<string, T[]>)[key] ?? [])));
 			url = next;
 		}
 		return items;

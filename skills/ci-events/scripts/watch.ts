@@ -4,9 +4,10 @@ import { join } from "node:path";
 import { commits, type Kustomization, rollout } from "./flux.ts";
 import { Api, HttpError, optional, TimeUp, Unavailable, type World } from "./github.ts";
 import { rollout as imageRollout, releases, WORKLOADS, type Workload } from "./image.ts";
-import { EXIT, HELP, type Options, type Pending, parse, STAGES, type Stage, UsageError, usage, type Verdict } from "./options.ts";
+import { EXIT, HELP, type Options, parse, STAGES, type Stage, UsageError, usage, type Verdict } from "./options.ts";
 import { type Merge, named, type Place, Report, short } from "./report.ts";
 import { failed, passed, type Run, Runs, SLOW } from "./runs.ts";
+import { skipsCi } from "./skip.ts";
 
 interface Pull {
 	number: number;
@@ -19,6 +20,7 @@ interface Pull {
 	mergeable: boolean | null;
 	mergeable_state: string;
 	auto_merge: object | null;
+	changed_files: number;
 	head: { sha: string; ref: string; repo: { full_name: string } | null };
 	base: { ref: string; repo: { default_branch: string } };
 }
@@ -37,22 +39,7 @@ interface Live {
 /** The target does not exist, or this login can't see it. */
 class NotFound extends Error {}
 
-const SECOND = 1000;
-const MINUTE = 60 * SECOND;
-/** How long GitHub may take to register the runs of a push. */
-const RUNS_APPEAR = 2 * MINUTE;
-/** How long a merge or a promotion may show no sign of starting. */
-const NOBODY_MOVES = 5 * MINUTE;
-/** How long a rollout may stand still: longer than a health check may take. */
-const ROLLOUT_STANDS = 20 * MINUTE;
-/** How long a cluster may take to pick up a release: another repository's pull request may have to carry it there. */
-const RELEASE_ARRIVES = 60 * MINUTE;
-/** GitHub's API shows a push up to about a second late: a watch started right after one looks at the head again. */
-const PUSH_APPEARS = 4 * SECOND;
-const NOT_VISIBLE_YET = [2 * SECOND, 4 * SECOND, 8 * SECOND, 16 * SECOND];
-/** How long an answer to `--status` may take. */
-const ANSWER_WITHIN = 30 * SECOND;
-const KUBECTL_TRIES = 3;
+const MINUTE = 60_000;
 const CONFIG = ".github/ci-events.json";
 const EXAMPLE = '{"live": {"branch": "deploy", "flux": true}} or {"live": {"image": "ghcr.io/owner/app", "workflow": "image.yml"}}';
 
@@ -70,8 +57,7 @@ class Watch {
 	#pull: Pull | null = null;
 	/** The commit the last passed stage was reached with. */
 	#reached = "";
-	#rolloutSaid = "";
-	#kubectlFailures = 0;
+	#fresh = false;
 	#slow = false;
 
 	constructor(world: World, options: Options, api: Api, head: string) {
@@ -79,35 +65,24 @@ class Watch {
 		this.#options = options;
 		this.#api = api;
 		this.#pr = options.pr;
-		this.#place = { stage: "ci", since: world.now(), head, merge: null };
+		this.#place = { stage: "ci", head, merge: null };
 		const folder = options.logDir ?? join(world.tmp, "ci-events", api.repo.replace("/", "-"));
 		const target = options.pr ? `pr-${options.pr}` : options.run ? `run-${options.run}` : `sha-${head}`;
 		const name = [target, options.until, ...options.workflow].join("-");
-		this.#report = new Report(world, folder, name, this.#place, options.status);
+		this.#report = new Report(world, folder, name, this.#place, options.status ? "status" : options.once ? "once" : "watch");
 		this.#runs = new Runs(world, options, api, this.#report);
-	}
-
-	/** How long this stage has waited since `from`, or since the watch reached it. */
-	#waited(from = 0) {
-		return this.#world.now() - Math.max(this.#place.since, from);
 	}
 
 	async #enter(stage: Stage) {
 		this.#place.stage = stage;
-		this.#place.since = this.#world.now();
 		this.#runs.jobsOpen = false;
 		await this.#report.remember();
 	}
 
 	// --- Where the change is ---
 
-	/** Retry what GitHub does not show yet: it lags for seconds behind a push or a new pull request. */
+	/** A missing target is not a pending stage. */
 	async #visible<T>(what: string, ask: () => Promise<T>): Promise<T> {
-		for (const wait of this.#options.status ? NOT_VISIBLE_YET.slice(0, 2) : NOT_VISIBLE_YET) {
-			const found = await optional(ask(), [404, 422]);
-			if (found !== null) return found;
-			await this.#api.pause(wait);
-		}
 		const found = await optional(ask(), [404, 422]);
 		if (found === null) throw new NotFound(`${what} is not in ${this.#api.repo}, or this login can't see it`);
 		return found;
@@ -125,14 +100,8 @@ class Watch {
 			return;
 		}
 		const branch = ref.split("/").map(encodeURIComponent).join("/");
-		const read = async (age: number) =>
-			repo && (await optional(this.#api.get<Ref>(`/repos/${repo.full_name}/git/ref/heads/${branch}`, age)));
 		const was = this.#place.head;
-		let tip = await read(maxAge);
-		if (!was && !this.#options.status) {
-			await this.#api.pause(PUSH_APPEARS);
-			tip = await read(0);
-		}
+		const tip = repo && (await optional(this.#api.get<Ref>(`/repos/${repo.full_name}/git/ref/heads/${branch}`, maxAge)));
 		const head = tip ? tip.object.sha : sha;
 		if (head === was) return;
 		this.#place.head = head;
@@ -266,19 +235,18 @@ class Watch {
 		if (this.#conflicts())
 			return { is: "blocked", why: "the pull request has a merge conflict, so GitHub starts no run: merge its base branch into it" };
 		if (!this.#pr) await this.#visible(`commit ${short(head)}`, () => this.#api.get(`commits/${head}`, Number.POSITIVE_INFINITY));
+		if (await this.#runs.findUnlisted(head, others)) return this.#ci();
+		if (this.#pull?.state === "closed") return { is: "no_run", why: "the pull request closed without a CI run" };
+		if (this.#pull?.draft && this.#stages.includes("merged")) return this.#merged();
+		const pull = this.#pull;
+		if (pull?.head.sha === head && await skipsCi(this.#api, head, { pr: pull.number, count: pull.changed_files }))
+			return { is: "passed", sha: head, runs: 0, why: "CI is skipped by its paths-ignore filter" };
 		const workflows = await optional(this.#api.get<{ total_count: number }>("actions/workflows?per_page=1", Number.POSITIVE_INFINITY));
-		if (workflows?.total_count !== 0) {
-			// Under --workflow, the wanted run may start only when another one ends.
-			if (others.some((run) => run.status !== "completed")) this.#place.since = this.#world.now();
-			if (this.#waited() < RUNS_APPEAR) return { is: "pending", state: "waiting", why: "no workflow run for this commit yet" };
-			if (await this.#runs.findUnlisted(head, others)) return this.#ci();
-		}
-		if (this.#stages.length > 1) return { is: "passed", sha: head, runs: 0 };
-		if (workflows?.total_count === 0) return { is: "no_run", why: "the repository has no workflow" };
-		return {
-			is: "no_run",
-			why: `no run for ${short(head)} in 2 minutes: nothing is triggered by it (a path filter, [skip ci]), or --workflow matches none`,
-		};
+		if (workflows?.total_count === 0)
+			return this.#stages.length > 1
+				? { is: "passed", sha: head, runs: 0 }
+				: { is: "no_run", why: "the repository has no workflow" };
+		return { is: "pending", state: "waiting", why: `no workflow run for ${short(head)} yet` };
 	}
 
 	async #merged(): Promise<Verdict> {
@@ -297,25 +265,7 @@ class Watch {
 		const facts = `merge state: ${pull.mergeable_state}${elsewhere ? `, base: ${pull.base.ref}` : ""}`;
 		const waiting = (why: string): Verdict => ({ is: "pending", state: "waiting", why: `CI passed, not merged yet; ${why}` });
 		if (pull.auto_merge) return waiting(`auto-merge is on (${facts})`);
-		if (this.#waited() < NOBODY_MOVES || this.#options.status) return waiting(facts);
-		const groups = await optional(this.#api.list<Run>("actions/runs?event=merge_group&per_page=30", "workflow_runs"));
-		const queue = (groups ?? []).filter((run) => run.head_branch?.includes(`/pr-${pull.number}-`));
-		if (queue.some((run) => run.status !== "completed")) return waiting("it is in the merge queue");
-		const checks =
-			(await optional(
-				this.#api.list<{ name: string; status: string; completed_at: string | null }>(
-					`commits/${this.#place.head}/check-runs?per_page=100`,
-					"check_runs",
-				),
-			)) ?? [];
-		const open = checks.filter((check) => check.status !== "completed").map((check) => check.name);
-		if (open.length > 0) return waiting(`still running: ${named(open)}`);
-		const moved = Math.max(lastEnd(queue), latest(checks.map((check) => check.completed_at)));
-		if (this.#waited(moved) < NOBODY_MOVES) return waiting(facts);
-		return {
-			is: "blocked",
-			why: `CI passed, but not merged in ${Math.round(this.#waited() / MINUTE)} minutes (${facts}): nothing merges it by itself`,
-		};
+		return waiting(facts);
 	}
 
 	/** The default branch's CI, on the merge or on a newer commit: a newer push can replace the merge's own run. */
@@ -333,13 +283,16 @@ class Watch {
 			if (runs.length > 0 && (await this.#contains(commit))) groups.push({ commit, runs });
 		}
 		if (groups.length === 0) {
-			if (this.#world.now() - Date.parse(at) < RUNS_APPEAR)
-				return { is: "pending", state: "waiting", why: `no run on ${branch} for the merge yet` };
-			return { is: "passed", sha, runs: 0 };
+			if (await this.#runs.findUnlisted(sha, byCommit.get(sha) ?? [])) return this.#main();
+			if (await skipsCi(this.#api, sha, { branch }))
+				return { is: "passed", sha, runs: 0, skipped: true, why: "CI is skipped by its paths-ignore filter; no deploy needed" };
+			return { is: "pending", state: "waiting", why: `no run on ${branch} for ${short(sha)} yet` };
 		}
 		const green = groups.filter(({ runs }) => runs.every((run) => run.status === "completed" && passed(run.conclusion)));
-		const settled = green.find(({ runs }) => this.#runs.settled(runs));
-		if (settled) return { is: "passed", sha: settled.commit };
+		for (const { commit, runs } of green) {
+			if (await this.#runs.findUnlisted(commit, runs)) return this.#main();
+			if (this.#runs.settled(runs)) return { is: "passed", sha: commit };
+		}
 		const open = groups.find(({ runs }) => runs.some((run) => run.status !== "completed"));
 		const red = groups.filter(({ runs }) => runs.some(failed));
 		const doing = await this.#runs.follow([...red, ...(open ? [open] : [])].flatMap(({ runs }) => runs));
@@ -353,20 +306,20 @@ class Watch {
 			};
 		const last = red.at(-1);
 		if (last) {
-			// One workflow failed and another passed: a promotion that needs only the other may still follow.
-			const mixed = promotes && last.runs.some((run) => passed(run.conclusion));
+			if (await this.#runs.findUnlisted(last.commit, last.runs)) return this.#main();
+			// A promotion can depend only on a passing workflow. Its run or branch decides this case.
+			if (promotes && last.runs.some((run) => passed(run.conclusion))) return { is: "passed", sha: last.commit };
 			const why = `CI on ${branch} failed at ${short(last.commit)}: ${this.#runs.failures(last.runs.filter(failed))}`;
-			return this.#runs.settled(last.runs, mixed ? MINUTE : undefined) ? { is: "failed", why } : { is: "pending", state: "waiting", why };
+			return this.#runs.settled(last.runs) ? { is: "failed", why } : { is: "pending", state: "waiting", why };
 		}
 		const why = `no run on ${branch} has passed with the change: the last was cancelled, and none has replaced it`;
-		const waits = this.#waited(lastEnd(groups.flatMap(({ runs }) => runs))) < NOBODY_MOVES || this.#options.status;
-		return waits ? { is: "pending", state: "waiting", why } : { is: "blocked", why };
+		return { is: "pending", state: "waiting", why };
 	}
 
 	/** The deploy branch's commit, once it contains the change. */
 	async #promotedTo(): Promise<string | null> {
-		const { object } = await this.#api.get<Ref>(`git/ref/heads/${this.#live.branch}`);
-		return (await this.#contains(object.sha)) ? object.sha : null;
+		const ref = await optional(this.#api.get<Ref>(`git/ref/heads/${this.#live.branch}`), [404]);
+		return ref && (await this.#contains(ref.object.sha)) ? ref.object.sha : null;
 	}
 
 	async #promoted(): Promise<Verdict> {
@@ -382,8 +335,7 @@ class Watch {
 		if (red.length > 0 && this.#runs.settled(red))
 			return { is: "failed", why: `not promoted to ${this.#live.branch}: ${named(red.map((run) => run.name))} failed` };
 		const why = `CI passed on ${branch}, and ${this.#live.branch} does not contain the change yet`;
-		const waits = this.#waited(lastEnd(runs)) < NOBODY_MOVES || this.#options.status;
-		return waits ? { is: "pending", state: "waiting", why } : { is: "blocked", why };
+		return { is: "pending", state: "waiting", why };
 	}
 
 	/** The cluster's objects of these kinds; a verdict when they can't be read. */
@@ -391,14 +343,10 @@ class Watch {
 		try {
 			const args = ["get", kinds, "-A", "-o", "json"];
 			const { items } = JSON.parse(await this.#world.exec("kubectl", args));
-			this.#kubectlFailures = 0;
 			return items;
 		} catch (error) {
 			const absent = isAbsent(error);
 			const reason = absent ? "kubectl is not installed" : `kubectl can't read the cluster: ${lastLine(error)}`;
-			// A cluster can be away for a moment; a missing command is missing.
-			if (!absent && !this.#options.status && ++this.#kubectlFailures < KUBECTL_TRIES)
-				return { is: "pending", state: "waiting", why: reason };
 			return { is: "blocked", why: `${this.#stages.at(-2)} passed, but the rollout is not observable from here: ${reason}` };
 		}
 	}
@@ -410,23 +358,10 @@ class Watch {
 		return (commit: string) => contained.has(commit);
 	}
 
-	/** Wait for a rollout as long as it moves: `limit` is how long it may stand still. */
-	async #moving(verdict: Pending, limit: number): Promise<Verdict> {
-		if (this.#rolloutSaid && this.#rolloutSaid !== verdict.why) {
-			this.#place.since = this.#world.now();
-			await this.#report.remember();
-		}
-		this.#rolloutSaid = verdict.why;
-		return this.#waited() < limit || this.#options.status
-			? verdict
-			: { is: "blocked", why: `the rollout stands still: ${verdict.why}` };
-	}
-
 	async #fluxRollout(): Promise<Verdict> {
 		const items = await this.#cluster<Kustomization>("kustomizations.kustomize.toolkit.fluxcd.io");
 		if (!Array.isArray(items)) return items;
-		const verdict = rollout(items, this.#live.branch ?? this.#merge.branch, await this.#containing(commits(items)));
-		return verdict.is === "pending" ? this.#moving(verdict, ROLLOUT_STANDS) : verdict;
+		return rollout(items, this.#live.branch ?? this.#merge.branch, await this.#containing(commits(items)));
 	}
 
 	async #imageRollout(image: string): Promise<Verdict> {
@@ -445,8 +380,7 @@ class Watch {
 		const items = await this.#cluster<Workload>(WORKLOADS);
 		if (!Array.isArray(items)) return items;
 		const running = releases(items, image, branch);
-		const verdict = imageRollout(running, image, await this.#containing(running.map(({ commit }) => commit)));
-		return verdict.is === "pending" ? this.#moving(verdict, RELEASE_ARRIVES) : verdict;
+		return imageRollout(running, image, await this.#containing(running.map(({ commit }) => commit)));
 	}
 
 	async #ask(): Promise<Verdict> {
@@ -473,14 +407,18 @@ class Watch {
 	async #judge(): Promise<Verdict> {
 		for (;;) {
 			const { stage, head } = this.#place;
-			await this.#locate(stage === "merged" ? 0 : SLOW);
+			const fresh = this.#fresh;
+			this.#fresh = false;
+			if (fresh) this.#runs.jobsOpen = false;
+			await this.#locate(stage === "merged" || fresh ? 0 : SLOW);
+			if (this.#place.head !== head || this.#place.stage !== stage) continue;
 			const verdict = await this.#ask();
 			// The end of an old head is not the end: look for a push that the last look missed.
 			if (stage === "ci" && verdict.is !== "pending") await this.#locate(0);
-			if (this.#place.head !== head || this.#place.stage !== stage) continue;
+			if (this.#place.head !== head || this.#place.stage !== stage || this.#fresh) continue;
 			if (verdict.is !== "passed") return verdict;
 			this.#reached = verdict.sha ?? this.#reached;
-			const next = this.#stages[this.#stages.indexOf(stage) + 1];
+			const next = verdict.skipped ? undefined : this.#stages[this.#stages.indexOf(stage) + 1];
 			if (!next) return verdict;
 			const { is: _, sha, ...facts } = verdict;
 			await this.#report.tell(`passed:${stage}:${sha}`, "passed", { stage, sha: short(this.#reached), ...facts });
@@ -500,9 +438,10 @@ class Watch {
 	}
 
 	async start() {
-		const { status, timeout } = this.#options;
-		this.#api.deadline = this.#world.now() + (status ? ANSWER_WITHIN : timeout);
-		this.#api.reserves = !status;
+		const { status, once, timeout, interval } = this.#options;
+		this.#api.deadline = this.#world.now() + timeout;
+		this.#api.reserves = !status && !once;
+		this.#api.retryInterval = status || once ? null : interval;
 		await this.#placeCommit();
 		await this.#plan();
 	}
@@ -524,21 +463,38 @@ class Watch {
 	}
 
 	async watch(): Promise<number> {
-		const { until } = this.#options;
+		const { until, once } = this.#options;
 		await this.#report.recall(this.#stages);
 		if (!this.#pr && this.#place.stage === "ci" && this.#place.head)
 			await this.#report.tell(`head:${this.#place.head}`, "head", { sha: short(this.#place.head) });
 		let changes = -1;
 		let changed = this.#world.now();
 		let why: string | undefined;
+		let said = "";
+		let pause: AbortController | undefined;
+		const stop = !once && this.#pr && this.#world.listen?.(this.#api.repo, this.#pr, () => {
+			this.#fresh = true;
+			pause?.abort();
+		});
 		try {
 			for (;;) {
 				const verdict = await this.#judge();
 				if (verdict.is !== "pending") return await this.#end(verdict);
 				why = verdict.why;
+				const { stage, head } = this.#place;
+				if (once) {
+					this.#report.print("done", { conclusion: "pending", stage, sha: short(this.#reached || head), why });
+					return EXIT.timeout;
+				}
+				if ((stage !== "ci" || why.startsWith("no workflow run")) && why !== said) {
+					this.#report.print("waiting", { stage, for: why });
+					said = why;
+				}
 				if (this.#api.changes !== changes) changed = this.#world.now();
 				changes = this.#api.changes;
-				await this.#api.pause(this.#interval(this.#world.now() - changed));
+				pause = new AbortController();
+				await this.#api.pause(this.#fresh ? 0 : this.#interval(this.#world.now() - changed), pause.signal);
+				pause = undefined;
 			}
 		} catch (error) {
 			if (!(error instanceof TimeUp)) throw error;
@@ -552,6 +508,8 @@ class Watch {
 				next: `run the same command again to go on to ${until}`,
 			});
 			return EXIT.timeout;
+		} finally {
+			if (stop) stop();
 		}
 	}
 
@@ -575,12 +533,6 @@ class Watch {
 		return done("success", EXIT.success, { stage: until, ...facts });
 	}
 }
-
-/** The latest of these times; 0 when there is none. */
-const latest = (times: readonly (string | null)[]) => Math.max(0, ...times.map((time) => (time ? Date.parse(time) : 0)));
-
-/** When the last of these ended runs ended: what follows it, such as a merge or a promotion, gets its time from then on. */
-const lastEnd = (runs: readonly Run[]) => latest(runs.map((run) => run.updated_at));
 
 /** The command does not exist on this machine. */
 const isAbsent = (error: unknown) => error instanceof Error && "code" in error && error.code === "ENOENT";

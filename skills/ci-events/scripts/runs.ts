@@ -99,7 +99,14 @@ export class Runs {
 	/** The default branch's runs of one event since a time, oldest first. */
 	async since(branch: string, event: string, at: string): Promise<Run[]> {
 		const query = `branch=${encodeURIComponent(branch)}&event=${event}&created=${encodeURIComponent(`>=${at}`)}`;
-		return (await this.#api.list<Run>(`actions/runs?${query}&per_page=100`, "workflow_runs")).toReversed();
+		const listed = await this.#api.list<Run>(`actions/runs?${query}&per_page=100`, "workflow_runs");
+		const known = new Set(listed.map((run) => run.id));
+		for (const id of this.#unlisted) {
+			if (known.has(id)) continue;
+			const run = await this.#api.get<Run>(`actions/runs/${id}`);
+			if (run.head_branch === branch && run.event === event && run.created_at >= at) listed.push(run);
+		}
+		return listed.sort((a, b) => a.id - b.id);
 	}
 
 	/** Whether a commit's check runs name a run that its list of runs left out. */
@@ -129,8 +136,9 @@ export class Runs {
 	}
 
 	/** Whether the last of these ended at least `ms` ago, so that what it starts has begun. */
-	settled(runs: readonly Run[], ms = this.#options.settle) {
-		return this.#world.now() - Math.max(...runs.map((run) => Date.parse(run.updated_at))) >= ms;
+	settled(runs: readonly Run[]) {
+		const { settle } = this.#options;
+		return settle === 0 || this.#world.now() - Math.max(...runs.map((run) => Date.parse(run.updated_at))) >= settle;
 	}
 
 	hasFailedJob(run: Run) {
