@@ -734,9 +734,11 @@ test("GitHub's limits are obeyed, and the wait is said", async () => {
 	}
 });
 
+// The template's own text, comment included.
 const TEXT_FILTER = `on:
   push:
     branches: [main]
+    # Context7: /websites/github_en_actions, "paths-ignore". The pre-push hook checks the text.
     paths-ignore: &text
       - "*.md"
       - "**/README.md"

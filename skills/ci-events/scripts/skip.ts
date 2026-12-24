@@ -29,7 +29,7 @@ export async function skipsCi(
 	const workflow = Buffer.from(lookup?.content ?? "", "base64").toString();
 	const on = /^on:\r?\n((?:[ \t].*(?:\r?\n|$))*)/m.exec(workflow)?.[1]?.replaceAll("\r\n", "\n");
 	if (!on) return false;
-	const events = on.split(/(?=^  \w+:)/m);
+	const events = on.replace(/^[ \t]*#.*\n/gm, "").split(/(?=^  \w+:)/m);
 	if (!events.includes(PUSH) || ("pr" in target ? !events.includes(PULL) : target.branch !== "main")) return false;
 	// https://docs.github.com/en/rest/pulls/pulls#list-pull-requests-files and /rest/commits/commits#get-a-commit
 	// Both endpoints cap the complete changed-file list at 3,000 entries.
