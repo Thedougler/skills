@@ -21,8 +21,8 @@ Your brief carries the exploration: the test file paths, expected values, fixtur
 
 - **Traced:** derives from a requirement or acceptance criterion in your brief, read with the repository's product doc when it has one (`PRODUCT.md` or what its `AGENTS.md` names) for the product behaviour the criterion serves. A behaviour you find in code with no source in your brief goes in your result as a question, untested. A defect's test reproduces the reported failure.
 - **Behavioural:** drives the public interface at the cheapest seam that observes the criterion and asserts what a caller sees there: a screen through its rendered controls and the operation a click sends, an operation through its result and the notes it writes. Expected values come from the spec or a worked example, never recomputed the way the code computes them. Source text, file layout, config and wiring are no observation.
-- **Deterministic and real:** samples come from the repository's fixtures through the helpers its testing doc names, with a missing state built on a copy; stand-ins are only those the doc names.
-- **One criterion, one red line:** each test or table case fails first on its criterion's missing behaviour, so the failure message names it. A guard against overreach is a further assertion in the same test.
+- **Deterministic and real:** samples come from the repository's fixtures through the helpers its testing doc names, with a missing state built on a copy; test doubles are only those the doc names.
+- **One criterion, one failure message:** each test or table case fails first on its criterion's missing behaviour, so the failure message names it. A guard against overreach is a further assertion in the same test.
 - **Red for its stated reason:** the failure is the missing behaviour, never a typo, an import or type error, a broken fixture or a timeout. When the test needs a symbol that does not exist yet, add the smallest declaration that lets it load (a signature that throws `new Error("not implemented")`) and list it as a stub.
 - **Committed as written:** no `skip`, `todo`, `fails`, retry or raised timeout.
 
@@ -38,7 +38,7 @@ You edit test code, fixtures, test helpers and stubs; product code is the green 
 ## Result
 
 1. Branch, commit and the command that runs the tests.
-2. Per criterion: the test (file and name), the red line observed and why it is the missing behaviour.
+2. Per criterion: the test (file and name), the failure message observed and why it is the missing behaviour.
 3. Tests added, merged and deleted, each new or changed test's time, and each stub.
 4. Each criterion its named file cannot reach, as a brief defect; each untraced behaviour as a question.
 
