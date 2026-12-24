@@ -7,12 +7,12 @@
 // never reads. To Node each of those lines is a string and a comment. A formatter that puts a `;` after the string breaks
 // them. Node runs TypeScript by itself from 22.18 and 23.6: https://nodejs.org/api/typescript.html
 /** `ci-events`: follow a change from push to live. Its command line is in options.ts, its work in watch.ts. */
-import { execFile, spawn } from "node:child_process";
+import { execFile } from "node:child_process";
 import { tmpdir } from "node:os";
-import { createInterface } from "node:readline";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 import type { World } from "./github.ts";
+import { listen } from "./listen.ts";
 import { EXIT } from "./options.ts";
 import { main } from "./watch.ts";
 
@@ -28,26 +28,7 @@ const world: World = {
 		return (await running).stdout;
 	},
 	now: Date.now,
-	listen: (repo, pr, wake) => {
-		// https://cli.github.com/manual/gh_event_listen: events may repeat or be missed during reconnect.
-		// Re-read on each event and attachment. A missing CLI or unsupported account leaves polling in place.
-		if (process.env.GITHUB_API_URL && process.env.GITHUB_API_URL !== "https://api.github.com") return () => {};
-		const events = ["state.changed", "head.changed", "merge_conflict", "check_suite.status.changed"]
-			.map((name) => `com.github.pull_request.${name}.v1`)
-			.join(",");
-		const child = spawn(
-			"gh",
-			["event", "listen", "--resource", `https://github.com/${repo}/pull/${pr}`, "--event", events, "--follow"],
-			{ env: { ...process.env, GH_PROMPT_DISABLED: "1" }, stdio: ["ignore", "pipe", "pipe"] },
-		);
-		const lines = [createInterface({ input: child.stdout }), createInterface({ input: child.stderr })];
-		child.on("error", () => {});
-		for (const stream of lines) stream.on("line", wake);
-		return () => {
-			for (const stream of lines) stream.close();
-			child.kill();
-		};
-	},
+	listen,
 	sleep: (ms, signal) => sleep(ms, undefined, { signal }),
 	random: Math.random,
 	print: console.log,
