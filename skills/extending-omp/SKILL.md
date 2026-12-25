@@ -1,112 +1,73 @@
 ---
 name: extending-omp
-description: Extending omp, least-power first. Use when omp's current tools, skills, rules, hooks or settings cannot meet the user's objective; when choosing among context, rule, skill, prompt template, TTSR, setting, model role, agent, Advisor, Prewalk, Vibe, custom tool, hook, extension, MCP, plugin, SDK, RPC or ACP; when a request or plan names adding or changing a tool, hook, skill, plugin, MCP server, extension, model role or agent; or when embedding omp in a Bun/TypeScript app, a Python/Go/Rust host or an editor.
+description: Extends omp (oh-my-pi) with the least powerful mechanism that meets the need. Use when omp's current tools, skills, rules, hooks or settings cannot meet the user's objective; when configuring omp for a project from scratch; when choosing, adding or changing a context file, rule, skill, prompt template, TTSR, setting, model role, agent, Advisor, Prewalk, Vibe, custom tool, hook, extension, MCP server, plugin, SDK, RPC or ACP; or when embedding omp in a Bun/TypeScript app, a Python/Go/Rust host or an editor.
 ---
 
 # Extending omp
 
-Extend omp with the **least-power** mechanism: the first row of the [ladder](#least-power-ladder) that expresses the requirement. The running session and the installed release are the source of truth. Where research notes or `main`-branch docs disagree with their tool lists, settings and `omp://` docs, follow the installed release. The extension serves the user's objective, so finish by meeting that objective with it.
+Meet the user's objective with the **least power** that reaches it. Power is what a mechanism may do on the user's machine, plus what it costs on every turn.
 
-Agent actions use the running session's tools and installed docs. CLI administration and host launch commands below belong to the human terminal or external host, except the explicitly named isolated `omp -p` checks. Read configuration files for discovery. Ask for human-terminal output only when those files and the installed docs cannot resolve the required state.
+omp changes with each release. This skill holds the judgement, and the docs hold every path, key, command, flag and type:
+
+- **To compare mechanisms:** [Ways to extend omp](https://omp.sh/docs/extend). [llms.txt](https://omp.sh/llms.txt) lists every public page. The site can describe a newer release than the one that runs.
+- **To build:** the docs of the running version, which win where the two disagree. `omp://` is their index. In a shell, `omp read omp://` prints it. Without either, open `https://github.com/can1357/oh-my-pi/tree/v<version>/docs` with the version from `omp --version`.
 
 ## Steps
 
-### 1. Inspect live capability
+### 1. Start from the need
 
-Establish what this session and this install already have before designing anything:
+Write down the objective, what omp already does towards it, and the gap in one sentence: "omp cannot yet …". Look for an existing answer in what this session has loaded, in the project's and the user's omp configuration, and in the docs index. Many gaps close with a built-in that is switched off, or with a skill, plugin or MCP server that someone already maintains.
 
-- Your system prompt lists the loaded tools, skills, rules, MCP routes and agents. Read those first.
-- Read `.omp/config.yml`, user `~/.omp/agent/config.yml` and the installed `omp://settings.md` for the settings the objective touches. Establish the installed version from the running session or installed package metadata. Plugin and TTSR discovery starts with their project and user files below. When resolved state is unavailable through those sources, ask the user for the corresponding configuration or listing from their terminal.
-- Glob `.omp/` and `~/.omp/agent/` for agents, skills, rules, prompts, commands, tools, hooks, extensions and `mcp.json`, then read `.omp/config.yml`.
-- Read the `omp://` index, then the doc of every built-in that sounds close to the objective, such as `omp://tools/task.md` or `omp://settings.md`. When a published skill may already cover the gap, read `skill://find-skills`.
-- `/tools`, `/extensions`, `/mcp test <server>` and `/advisor status` are views the user types. Ask for their output when the files and installed docs cannot show the same state.
+**Done when** something that exists meets the objective (use it, report it and stop), or the gap names a requirement that each close candidate fails, with the reason.
 
-Write three lines in your working notes, labelled **Objective**, **Existing** (each relevant capability found) and **Gap** (one sentence: "omp cannot yet …").
+### 2. Choose the mechanism and its reach
 
-**Done when** a built-in or setting meets the objective (use it, report it and stop), or the Gap states a requirement that every listed capability fails, with the reason each one fails.
+Take the first row that names what is missing:
 
-### 2. Choose the row
-
-Read the ladder's **Need** column from the top and take the first row that matches the Gap. Choose the scope with it. Use project `.omp/` for this repository's behaviour and user `~/.omp/agent/` for the user's behaviour across projects. A capability shipped to other installs becomes a plugin.
-
-**Done when** your notes state the mechanism and scope.
-
-### 3. Read the installed API
-
-Read every doc in the chosen row's **Read** column. For code (tool, hook, extension, MCP server, plugin, SDK, RPC), also query library `/can1357/oh-my-pi` through the `ctx7` CLI (`find-docs` skill) for worked examples and source. Context7 follows `main`, which can run ahead of the installed release, so keep only the names that the installed docs or types confirm. Depend on the most public surface that works, in this order:
-
-1. Documented CLI, config and protocol.
-2. SDK root exports.
-3. Documented extension API and types.
-4. Documented package subpaths.
-5. Internals.
-
-**Done when** every event, field, function, path and setting you will use appears in an installed `omp://` doc or in the `@oh-my-pi/pi-coding-agent` types at the installed version.
-
-### 4. Build
-
-Write each file at the row's **Where** location for your scope:
-
-- **Agent-facing text** (context, rule, skill, prompt, agent definition): the writing goes to the `skill-writer` agent.
-- **Settings**: edit `.omp/config.yml` by hand for project keys, since `omp config set` writes the global file. Keep unrelated overrides as they are.
-- **Code**: apply [Authority and cost](#authority-and-cost). Pin `@oh-my-pi/pi-coding-agent` as a dev dependency at the installed version established in step 1. A globally installed copy can lag the binary. A new package declares its entry points under `omp.extensions` in `package.json`.
-- **Embedding**: apply [Host integration](#host-integration).
-
-**Done when** each file is at its discovered location and you have checked it against each Authority and cost rule that applies to it.
-
-### 5. Verify reach
-
-Hooks and extensions load at session start, so prove each change in a fresh process:
-
-| Mechanism | Command |
+| What is missing | Mechanism |
 |---|---|
-| Setting | Read the edited configuration and ask the user for resolved state when necessary |
-| TTSR `condition` or `astCondition` rule | Ask the user to run `omp ttsr list`, then `omp ttsr test --rule .omp/rules/<name>.md '<violating snippet>'`, adding `--source tool --path <file>` for a tool scope |
-| Plugin | Ask the user to run `omp plugin doctor` |
-| Everything else, including judged `question` rules | `omp -p --no-session "<prompt that needs the new capability>"`, adding `-e <path>` for an extension or hook still in development |
+| A different value for behavior omp has | Setting |
+| Something the model should **know** | For every task: context file. For one kind of file: rule. For one procedure: skill. After a recognizable mistake: stream rule (TTSR). When the user asks for it: prompt template |
+| Someone else to **think** | Another model for the same work: model role. Its own context, instructions or tools: agent. Review at each step: Advisor. A strong model to start and a cheap one to finish: Prewalk. Long-lived parallel workers: Vibe |
+| Something the model can **do** | A command it can already run, taught by a skill. Next, an MCP server, for an outside service, another language or several clients. Next, a custom tool, for a small action only omp needs |
+| Something that **always happens**, whatever the model decides | Approval and interception settings. Next, a hook: code that runs on an event |
+| Tools, hooks, commands and UI that work as one | Extension |
+| A **program** that drives omp | For one answer: a headless run. In a Bun process: SDK. From another language or process: RPC. In an editor: ACP |
 
-Report the mechanism, the files written and the verification output. Then return to the user's objective and meet it with the new capability.
+A plugin packages these for other installs. Choose the mechanism first, then a plugin if others need it.
 
-**Done when** a fresh run shows the objective reached through the new mechanism and the report quotes that run's output.
+Text steers the model; code and approval policy bind it. Enforce a limit that must hold before the side effect, and let text explain it.
 
-## Least-power ladder
+Then settle the reach: this project, or this user everywhere. Check whether subagents and headless runs need it too, because they don't inherit everything the main session loads. Where contributors use several agents, prefer a format that all of them read.
 
-Rows run from least to most power. **Where** gives the project location. The user location is the same subpath under `~/.omp/agent/`.
+**Done when** you can state the mechanism, its reach, and why anything less powerful falls short.
 
-| Need | Mechanism | Move down when | Where | Read |
-|---|---|---|---|---|
-| Behaviour an existing setting controls | Setting | no setting covers it | `.omp/config.yml` | `omp://settings.md` |
-| Invariant every turn needs | Context file, or sticky `RULES.md` | only some tasks need it | `AGENTS.md`, `.omp/AGENTS.md`, or a sticky `RULES.md` created in `.omp/` when needed | `omp://context-files.md` |
-| Guidance for one file class or domain | Rule with `description` and `globs` | it is a procedure, not guidance | `.omp/rules/<name>.md` | `omp://rulebook-matching-pipeline.md` |
-| Reusable procedure | Skill | it needs logic, state or UI | `.omp/skills/<name>/SKILL.md` | `omp://skills.md` |
-| Repeatable prompt | Prompt template or file command | it needs code | Optional prompts directory, created when needed for `.omp/prompts/<name>.md`; optional commands directory, created when needed for `.omp/commands/<name>.md` | `omp://slash-command-internals.md` |
-| Rare, recognisable output mistake | TTSR rule (`condition`, `astCondition` or `question`) | it needs state, counters or hard enforcement | `.omp/rules/<name>.md` | `omp://ttsr-injection-lifecycle.md` |
-| Specialist cognition or cost routing | Model role or named agent | it needs continuous review (Advisor), a strong plan before routine coding (Prewalk) or persistent parallel workers (Vibe) | `modelRoles` in user `~/.omp/agent/config.yml` (this repo keeps its roles there), `.omp/agents/<name>.md` | `skill://agent-design`, `omp://task-agent-discovery.md`, `omp://models.md`, `omp://advisor-watchdog.md`, `omp://prewalk.md`, `omp://vibe-mode.md` |
-| One new model-callable action | Custom tool; for one session's subagents, an eval `tool()` (`xd://eval/helpers`) | several tools, hooks or commands belong together | Optional tools directory, created when needed for `.omp/tools/<name>.ts` | `omp://custom-tools.md` |
-| Whenever event X happens, inspect or change it, including provider requests | Hook | it needs UI, commands or broader session authority | `.omp/hooks/pre/`, `.omp/hooks/post/` | `omp://hooks.md`, `omp://skills/authoring-hooks.md` |
-| Tools, hooks, commands and UI as one feature | Extension | other installs need it | `.omp/extensions/<name>/` | `omp://extensions.md`, `omp://skills/authoring-extensions.md` |
-| Service that is external, polyglot, isolated or shared with other clients | MCP server | an omp-only hot path needs native latency (custom tool) | `.omp/mcp.json` | `omp://mcp-config.md`, `omp://mcp-server-tool-authoring.md` |
-| Distribution of a cohesive bundle | Plugin, installed with `omp plugin link <dir>` | it needs catalogue and update listing (marketplace) | package root | `omp://plugin-manager-installer-plumbing.md`, `omp://marketplace.md`, `omp://skills/authoring-marketplaces.md` |
-| Embedding in a Bun/TypeScript app | SDK | the host needs process isolation | host code | `omp://sdk.md` |
-| Embedding from Python, Go or Rust, or in an isolated process | RPC | tool serving alone suffices (MCP) | host code | `omp://rpc.md` |
-| Editor integration | ACP | a custom host needs omp's UI (`--mode rpc-ui`) | editor config | `omp acp --help`, `omp://approval-mode.md` |
+### 3. Read its current page, then build
 
-## Authority and cost
+Read the mechanism's page before you write anything. Where the docs offer several ways in, take the most public: documented configuration and protocols, then the package's root exports, then the documented extension API. Internal files move without notice.
 
-Approval modes gate prompts, not privileges. Hooks, tools, extensions and plugins run with the user's privileges. Build these limits into each one:
+- **Authority:** in-process code runs with the user's full privileges, and an approval asks without containing. Give a tool typed inputs, a declared approval level, and bounds on paths, hosts, sizes and time. Give a reviewing agent read-only tools.
+- **Trust:** omp loads a project's configured code without asking. Read hooks, tools, servers and plugins before you rely on them. A marketplace listing is no review.
+- **Secrets:** reference credentials through omp's own login and secret handling, and keep their values out of committed files, logs and anything the model sees.
+- **Cost:** always-loaded text and tool descriptions are paid for on every turn, and each extra agent pays for its own context. Load on demand what only some tasks need.
+- **Hot paths:** code on an event returns at once for events it doesn't handle.
+- **Thin adapter:** keep omp's types at the edge and your logic in plain, tested functions, so an API change touches one file.
+- **Existing configuration:** change only the keys you need, and check which scope a command writes to before you run it.
 
-- **Minimum authority.** Typed parameters, an explicit approval class, path containment, network allowlists, input and output size caps, and timeouts.
-- **Deterministic policy.** Hard rules run as code at the tool or hook boundary, before side effects. TTSR and judged rules repair output after it is written, so pair them with that code wherever safety is at stake.
-- **Secrets.** Credentials come from omp login and secret references (`omp://secrets.md`). Model-visible results show references or redacted values in place of secrets.
-- **Trust review.** Read project-discovered hooks, plugins and MCP configs before relying on them. A marketplace listing is distribution, not review.
-- **Role separation.** Reviewer agents get read-only `tools:`, and mutation stays with the agents whose work needs it.
-- **Bounded hot paths.** A hook returns early on events outside its scope and finishes its work within a timeout.
-- **Thin adapter.** omp events and session types stay in a small adapter. The policy and transformation logic behind it is pure and unit-tested.
-- **Cost fit.** Frequent small local operations suit a custom tool, and service work suits batched MCP calls. Subagents, Advisor and Vibe pay for extra context and inference, so reserve them for work that amortises it.
-- **Built-in observability.** SDK and RPC event streams and `omp stats` come before custom logging. Logs record versions, durations and byte counts, and leave prompts and credentials out. `/dump all` output is sensitive.
+**Done when** every name you used appears in the running version's docs or types, and each point above that applies is met.
 
-## Host integration
+### 4. Prove it in a fresh process
 
-- **SDK** (Bun/TypeScript, in-process): construct capability explicitly by passing the tool allowlist, skills, hooks and context files. The host then behaves the same wherever it runs. Consume typed session events for UI and observability, and refresh a live session's MCP tools after server changes.
-- **RPC** (other languages, process isolation): run `omp --mode rpc`. A production client waits for the ready event and negotiates the protocol version before sending requests. It correlates request ids and tolerates unknown event types. Stdout stays protocol-only, with diagnostics on stderr, and chunked frames are reassembled. Expose capability implemented by the host as host tools and host URI schemes. A scheme without a write handler is read-only.
-- **ACP** (editors): the editor launches `omp acp` over stdio. Model credentials and settings stay in omp's configuration, and omp loads its extensions as usual. Approval behaviour under ACP is in `omp://approval-mode.md`.
+Much of the configuration loads when a session starts, so your own session can still show the old state. Start a new process where the change should work, such as `omp -p "<prompt that needs the change>"`. If your instructions don't let you start one, ask the user to run it. For anything that fires on a condition, show one case that fires and one near miss that passes.
+
+Then return to the objective and meet it with the new capability.
+
+**Done when** the fresh run's output shows the objective met through the new mechanism, and your report quotes it and names the files you changed.
+
+## Configuring a project from scratch
+
+omp works without configuration, so every file needs a reason. List the project's needs before any mechanism: what every task must know, which procedures recur, which services it reaches, which actions to block or confirm, and which work needs another model. Check what omp already reads from the project's files for other agents. Then take each need through the steps, the context file first. Commit what the project needs, and leave personal preferences in the user's configuration.
+
+Leave the rest until real work shows the need: a mistake that repeats, or a procedure explained twice.
+
+**Done when** every need has its mechanism or a reason to go without, every file traces to a need, and one fresh run completes a typical task of the project.
