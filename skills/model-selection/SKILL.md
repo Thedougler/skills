@@ -82,7 +82,7 @@ Choose again when the kind of task or the bar changes, or when a new model is ou
 ln -s "<this skill's folder>/scripts/pick-model.ts" ~/.local/bin/pick-model
 ```
 
-It works without a key. With `ARTIFICIAL_ANALYSIS_API_KEY` set, it adds an independent index with measured costs and speeds for each effort level, often of models too new for the other sources. [A key is free](https://artificialanalysis.ai/data-api) for internal use, and what you publish from it must credit Artificial Analysis.
+It works without a key. A value for `ARTIFICIAL_ANALYSIS_API_KEY` comes from the environment, or else from the `.env.local` or `.env` of the current repo. With one, the command adds an independent index with measured costs and speeds for each effort level, often of models too new for the other sources. [A key is free](https://artificialanalysis.ai/data-api) for internal use, and what you publish from it must credit Artificial Analysis.
 
 ## Repair or extend it
 

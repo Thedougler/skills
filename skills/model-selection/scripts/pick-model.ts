@@ -12,15 +12,19 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { text } from "node:stream/consumers";
 import { promisify } from "node:util";
+import { repoEnv } from "./env.ts";
 import { main } from "./main.ts";
+import { SOURCES } from "./sources.ts";
 
 const run = promisify(execFile);
+const exec = async (command: string, args: string[]) => (await run(command, args, { maxBuffer: 64 * 1024 * 1024 })).stdout;
+const keys = Object.values(SOURCES).flatMap(({ key }) => key ?? []);
 
 process.exitCode = await main(process.argv.slice(2), {
-	env: process.env,
+	env: { ...(await repoEnv(keys, process.cwd(), exec)), ...process.env },
 	cache: join(process.env.XDG_CACHE_HOME || join(homedir(), ".cache"), "pick-model"),
 	fetch,
-	exec: async (command, args) => (await run(command, args, { maxBuffer: 64 * 1024 * 1024 })).stdout,
+	exec,
 	stdin: () => text(process.stdin),
 	now: Date.now,
 	print: console.log,

@@ -47,7 +47,8 @@ What to print
   --refresh            fetch every source again
   --list WHAT          ${LISTS.join(", ")}
 
-Set ARTIFICIAL_ANALYSIS_API_KEY to add that source: more models and measured costs (free key: https://artificialanalysis.ai/data-api).
+Set ARTIFICIAL_ANALYSIS_API_KEY, in the environment or in the repo's .env.local or .env, to add that source: more models
+and measured costs (free key: https://artificialanalysis.ai/data-api).
 
 Exit code: 0 a pair clears the bar; 3 the same, with a source missing or old; 4 none clears it, and the nearest is shown;
 2 wrong usage; 69 no data.`;
