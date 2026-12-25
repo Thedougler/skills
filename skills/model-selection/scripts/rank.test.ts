@@ -75,6 +75,15 @@ test("the lower effort wins a close call, and more effort that adds little is ca
 	assert.equal(moreEffort?.little, true);
 });
 
+test("the better-measured pair wins a close call at the same effort, and a clearly leaner one still beats it", () => {
+	const pickAt = (cost: number) => {
+		const field = [...FIELD, ...twice("known-1", "low", 0.75, 0.5, 5), seen("solo-1", "low", "deepswe", 0.75, { cost, minutes: 5 })];
+		return named(rank(ask(field, [...MODELS, model("known-1"), model("solo-1")])).pick);
+	};
+	assert.equal(pickAt(0.45), "known-1:low");
+	assert.equal(pickAt(0.3), "solo-1:low");
+});
+
 test("the next pair up is a real step where there is one, and a higher effort that did worse casts doubt on the pick", () => {
 	const field = [...twice("base-1", "low", 0.7, 1, 5), ...twice("base-1", "high", 0.5, 3, 15), ...twice("inch-1", "low", 0.73, 2, 10), ...twice("step-1", "low", 0.8, 4, 20)];
 	const { pick, nextUp, doubts } = rank(ask(field, ["base-1", "inch-1", "step-1"].map((id) => model(id))));

@@ -8,7 +8,7 @@ For whoever changes the command or needs to defend a choice.
 2. **Quality.** Few pairs ran the same benchmarks, so `fit.ts` fits an item response model: each pair has one ability, and each benchmark a difficulty and a slope. Epoch AI's [Capabilities Index](https://epoch.ai/data/eci-documentation/methodology) links benchmarks the same way. The quality shown is the success rate that the pair's ability gives on the kind's main benchmark. A score over 95% or under 5% says only "at least" or "at most".
 3. **Cost, time and tokens.** Tasks differ in size between benchmarks, and pairs differ in thrift. `fit.ts` separates the two, and gives each pair's amount for one task of the kind's reference benchmark. DeepSWE's costs are its token counts at today's prices, cache reads included. The other costs are as reported. An amount without a direct measurement is estimated and marked `~`.
 4. **Per completed task.** Cost and time per attempt, divided by the success rate.
-5. **The pick.** Among the pairs at or above the bar, the least of cost plus the price of the wait. Pairs within 20% of it count as equal, and the lowest effort level among them wins.
+5. **The pick.** Among the pairs at or above the bar, the least of cost plus the price of the wait. Pairs within 20% of it count as equal. Of those it takes the lowest effort level, and at the same level the pair that more benchmarks measured.
 
 ## Choices behind the defaults
 

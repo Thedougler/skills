@@ -130,11 +130,11 @@ function listPrices(catalogue: Model[]): Map<string, Price> {
 	return prices;
 }
 
-/** The leanest of the rows, and the lower effort level among those too close to tell apart. */
+/** The leanest of the rows. Among those too close to tell apart: the lower effort level, then the better measured. */
 function leanest(rows: Row[]): Row | undefined {
 	const least = Math.min(...rows.map((row) => row.spend ?? Number.POSITIVE_INFINITY));
 	const close = rows.filter((row) => (row.spend ?? Number.POSITIVE_INFINITY) <= least * CLOSE);
-	return close.toSorted((a, b) => level(a.effort) - level(b.effort) || (a.spend ?? 0) - (b.spend ?? 0) || b.quality - a.quality || compare(a.id, b.id))[0];
+	return close.toSorted((a, b) => level(a.effort) - level(b.effort) || b.benchmarks - a.benchmarks || (a.spend ?? 0) - (b.spend ?? 0) || b.quality - a.quality || compare(a.id, b.id))[0];
 }
 
 function doubts(pick: Row, rows: Row[]): string[] {
