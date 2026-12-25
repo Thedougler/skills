@@ -4,12 +4,12 @@ How to research a one-way door so the decision holds for years.
 
 ## Sources, in order of trust
 
-1. **Primary**: official documentation, specifications and standards, the project's own repository (releases, changelog, issues, roadmap), maintainers' own statements, licence files.
-2. **Ecosystem data**: package registry download trends, release history, security advisory databases, platform vendor guidance.
-3. **Experience reports**: postmortems, migration write-ups, conference talks by people who ran it in production. Good for gotchas; weigh them by how close their context is to this project.
+1. **Primary**: what the owner publishes. That is the official documentation, specifications and standards, licence files, the maintainers' own statements and the project's own repository (releases, changelog, issues, roadmap).
+2. **Ecosystem data**: what others record about it. Look at download trends and release history in the package registry, and at security advisory databases. Platform vendors publish guidance too.
+3. **Experience reports**: postmortems, migration write-ups, conference talks by people who ran it in production. Good for gotchas. Weigh them by how close their context is to this project.
 4. **Opinion**: blog posts, rankings, forum threads. Leads only, never a reason.
 
-Follow every claim back to the source that owns it. Record the URL and the date you read it. If you have no web access, say so in the foundation doc and mark every version, status and compatibility claim as **unverified**.
+Follow every claim back to the source that owns it. Record the URL and the date you read it. Without web access, say so in the foundation doc. Mark each claim about a version, a status or compatibility as **unverified**.
 
 ## Finding candidates
 
@@ -21,15 +21,22 @@ Drop candidates that fail a hard constraint or the top-ranked quality attribute.
 
 For each contender, find out:
 
-- **Fit**: how well it serves the ranked quality attributes, with evidence, not adjectives.
+- **Fit**: how well it serves the ranked quality attributes, shown with evidence rather than adjectives.
 - **Maturity**: age, stable major version, track record in projects like this one.
-- **Health**: release cadence, recent activity, number of active maintainers, governance or backing, how issues and security reports are handled.
-- **Longevity**: who funds it, licence history (recent licence changes are a warning), deprecation or end-of-life dates, long-term-support schedule.
-- **Adoption**: how widely it is used for this kind of project; the size of the pool of people who already know it; quality of documentation.
+- **Health**: whether it is actively maintained. Look at release cadence, recent activity, number of active maintainers, governance or backing, and how issues and security reports are handled.
+- **Longevity**: whether it will still be supported. Look at who funds it, its licence history (recent licence changes are a warning), deprecation or end-of-life dates, and its long-term-support schedule.
+- **Adoption**: how widely it is used for this kind of project. Look at how many people already know it, and at the quality of its documentation.
 - **Compatibility**: with every other piece it will touch (below).
 - **Cost of ownership**: operational burden, upgrade pain between majors, lock-in, money.
 
-Warning signs: a single maintainer, an archived or stalled repo, frequent breaking changes, a recent licence change, a vendor-only feature that traps data, documentation that trails the code, "it works if you pin to an old version".
+Warning signs:
+
+- only one maintainer, or an archived or stalled repo
+- frequent breaking changes
+- a recent licence change
+- a vendor-only feature that traps data
+- documentation that trails the code
+- "it works if you pin to an old version"
 
 **Boring wins ties.** When two contenders both meet the goal, take the one that is more standard and better understood. Spend an innovation token only when the novel option buys something the destination ranks highly, and say which token it is.
 
@@ -48,4 +55,4 @@ A pair that is compatible only through a workaround is a risk for [PREMORTEM.md]
 
 ## Writing it down
 
-Every one-way door's research lands in its ADR: the options considered, why each lost, and the dated sources that settled it. Longer research notes go where the repo keeps such notes (`docs/research/` if nowhere), linked from the ADR.
+Write the research for a one-way door into its ADR, with the options considered and why each lost. Cite the dated sources behind the decision. Longer research notes go where the repo keeps such notes (`docs/research/` if nowhere), linked from the ADR. Harness research from step 10 goes in the same place, with the harness's version, linked from the foundation doc's "Agent harness" section.
