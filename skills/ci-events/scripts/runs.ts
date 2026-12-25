@@ -98,8 +98,10 @@ export class Runs {
 
 	/** The default branch's runs of one event since a time, oldest first. */
 	async since(branch: string, event: string, at: string): Promise<Run[]> {
-		const query = `branch=${encodeURIComponent(branch)}&event=${event}&created=${encodeURIComponent(`>=${at}`)}`;
-		const listed = await this.#api.list<Run>(`actions/runs?${query}&per_page=100`, "workflow_runs");
+		// From the start of the hour, so that watches of changes merged in one hour ask for the same list.
+		const query = `branch=${encodeURIComponent(branch)}&event=${event}&created=${encodeURIComponent(`>=${at.slice(0, 13)}:00:00Z`)}`;
+		const all = await this.#api.list<Run>(`actions/runs?${query}&per_page=100`, "workflow_runs");
+		const listed = all.filter((run) => run.created_at >= at);
 		const known = new Set(listed.map((run) => run.id));
 		for (const id of this.#unlisted) {
 			if (known.has(id)) continue;

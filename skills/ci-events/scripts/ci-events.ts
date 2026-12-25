@@ -8,7 +8,8 @@
 // them. Node runs TypeScript by itself from 22.18 and 23.6: https://nodejs.org/api/typescript.html
 /** `ci-events`: follow a change from push to live. Its command line is in options.ts, its work in watch.ts. */
 import { execFile } from "node:child_process";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 import type { World } from "./github.ts";
@@ -21,6 +22,7 @@ const run = promisify(execFile);
 const world: World = {
 	env: process.env,
 	tmp: tmpdir(),
+	cache: join(process.env.XDG_CACHE_HOME || join(homedir(), ".cache"), "ci-events"),
 	fetch,
 	exec: async (command, args) => {
 		const running = run(command, args, { env: { ...process.env, GH_PROMPT_DISABLED: "1" }, maxBuffer: 64 * 1024 * 1024 });

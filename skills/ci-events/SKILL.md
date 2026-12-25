@@ -5,7 +5,7 @@ description: "Follows a change through GitHub Actions with the `ci-events` comma
 
 # ci-events
 
-`ci-events` is the one watch from push to live. It prints few JSON lines, and a watch ends with a `done` line that says how it went. Watches share GitHub's rate limit, and each slows down when little of it is left.
+`ci-events` is the one watch from push to live. It prints few JSON lines, and a watch ends with a `done` line that says how it went. Watches share GitHub's rate limits and pace themselves, so run one for every change you follow, however many that is. With many running, a look can take longer than `--interval`: leave the flag at its default.
 
 ```sh
 ci-events --pr 123 --until live
@@ -51,9 +51,9 @@ The watch runs in the session that delivers the change. A subagent reports its p
 | `done`, exit 3 | There was nothing to follow. `why` says whether the target is missing or no workflow ran for it. |
 | `done`, exit 4 | `timeout` means `--timeout` ended the watch, not the change. Run the same command again to go on. `pending` means `--once` found the stage unfinished. |
 | `done`, exit 6 | `why` names what blocks the watch: a draft, a conflict, or a rollout this machine can't see. Clear that, or report it. `next`, when present, is a command that helps. |
-| `done`, exit 69 | `why` names what is missing: the login, a permission or GitHub itself. |
+| `done`, exit 69 | `why` names what is missing: the login, a permission or GitHub itself. When it names a rate limit and says in how many seconds to ask again, asking sooner gets the same answer: start a watch, which waits by itself, instead of repeating `--status` or `--once`. |
 | `status`, exit 0 | Read `stage`, `state` and `why`. Exit 0 means that it answered, not that the change passed. |
-| `head`, `passed`, `queued`, `waiting` | Nothing. They say which commit is followed, which stage has passed, and that the watch waits for a runner or for GitHub. |
+| `head`, `passed`, `queued`, `waiting` | Nothing. They say which commit is followed, which stage has passed, and that the watch waits for a runner or for GitHub, such as for its rate limit. |
 | `run`, `job`, `run_completed` | With `-v` only: a run is followed, a job ended, a run ended. Read `conclusion` for the one you wait for. |
 | `resumed` | Act on the failures in `reported`, unless you already have: an earlier call told them. |
 | No line, exit 2 | The command is wrong. The error output says how, with a correct example. |
@@ -93,4 +93,4 @@ ln -s "<this skill's folder>/scripts/ci-events.ts" ~/.local/bin/ci-events
 
 ## Repair the command
 
-Fix the cause in the skill's source repository, not in an installed copy, which the next update replaces. Add a case to `scripts/ci-events.test.ts` that fails on it, and run `node --test scripts/ci-events.test.ts` until it passes. `scripts/watch.ts` holds the stages, `scripts/github.ts` the requests and limits, and `scripts/cause.ts` the choice of failure lines.
+Fix the cause in the skill's source repository, not in an installed copy, which the next update replaces. Add a case to `scripts/ci-events.test.ts` that fails on it, and run `node --test scripts/ci-events.test.ts` until it passes. `scripts/watch.ts` holds the stages, `scripts/github.ts` the requests, `scripts/limits.ts` the rate limits, `scripts/shared.ts` the files that processes share, and `scripts/cause.ts` the choice of failure lines.

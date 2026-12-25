@@ -2,6 +2,7 @@
 // Responses are recorded from api.github.com, cut to the fields the script reads, with names and SHAs replaced.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -94,6 +95,7 @@ function fake(answer: Answer, over: Json = {}, startAt = 0) {
 	const world = {
 		env: { GH_TOKEN: "x" } as Record<string, string | undefined>,
 		tmp: "/dev/null",
+		cache: "/dev/null",
 		now: () => now,
 		random: () => 0.5,
 		sleep: async (ms: number) => {
@@ -107,10 +109,10 @@ function fake(answer: Answer, over: Json = {}, startAt = 0) {
 		note: (line: string) => void notes.push(line),
 		fetch: async (url: string | URL | Request, init?: RequestInit) => {
 			const path = decodeURIComponent(String(url).replace("https://api.github.com/", "").replace("repos/o/r/", ""));
-			const t = (now - START) / 1000;
+			const t = (world.now() - START) / 1000;
 			const { status = 200, headers = {}, body } = answer(path, t) ?? missing;
 			const text = typeof body === "string" ? body : JSON.stringify(body);
-			const etag = `"${Buffer.from(text).toString("base64").slice(-40)}${text.length}"`;
+			const etag = `"${createHash("sha256").update(text).digest("hex")}"`;
 			const same = status === 200 && new Headers(init?.headers).get("if-none-match") === etag;
 			requests.push({ path, status: same ? 304 : status, t });
 			return new Response(same ? null : text, { status: same ? 304 : status, headers: { etag, ...headers } });
@@ -251,7 +253,7 @@ test("one command follows a change from push to live, through a cancelled run on
 				};
 			if (path.includes("event=workflow_run")) return { body: { workflow_runs: [] } };
 			if (/^actions\/runs\/[23]\/jobs/.test(path)) return { body: { jobs: [] } };
-			if (path === "git/ref/heads/deploy") return { body: { object: { sha: t >= 350 ? NEWER : DEPLOYED } } };
+			if (path === "branches/deploy") return { body: { commit: { sha: t >= 350 ? NEWER : DEPLOYED } } };
 			if (path === `compare/${MERGE}...${NEWER}`) return { body: { status: "ahead" } };
 			if (path === `compare/${MERGE}...${DEPLOYED}`) return { body: { status: "behind" } };
 			if (path.includes("/check-runs")) return { body: { check_runs: [] } };
@@ -330,7 +332,7 @@ test("a pull request event wakes the watch before the next poll", async () => {
 		listen: (_repo: string, _pr: string, changed: () => void) => {
 			wake = changed;
 			listening = true;
-			return () => { listening = false; };
+			return { attached: () => true, stop: () => { listening = false; } };
 		},
 		sleep: async (_ms: number, signal: AbortSignal) => {
 			merged = true;
@@ -413,8 +415,8 @@ test("a watch that can't get further ends at once and says why", async () => {
 										],
 									},
 								}
-							: path === "git/ref/heads/deploy"
-								? { body: { object: { sha: DEPLOYED } } }
+							: path === "branches/deploy"
+								? { body: { commit: { sha: DEPLOYED } } }
 								: path.startsWith("compare/")
 									? { body: { status: "behind" } }
 									: /runs\/8\/jobs/.test(path)
@@ -508,7 +510,7 @@ test("a stage that ran for more than five minutes is not given up in the moment 
 			"promoted",
 			onceMerged((path, t) => {
 				if (path === "contents/.github/ci-events.json") return config({ branch: "deploy" });
-				if (path === "git/ref/heads/deploy") return { body: { object: { sha: t >= 425 ? NEWER : DEPLOYED } } };
+				if (path === "branches/deploy") return { body: { commit: { sha: t >= 425 ? NEWER : DEPLOYED } } };
 				if (path.includes("event=push")) return { body: { workflow_runs: [push({ id: 2, ...ended("success", -60) })] } };
 				if (path.includes("event=workflow_run"))
 					return { body: { workflow_runs: [run({ id: 3, event: "workflow_run", head_sha: MERGE, ...endsAt(t, 401) })] } };
@@ -734,6 +736,154 @@ test("GitHub's limits are obeyed, and the wait is said", async () => {
 	}
 });
 
+test("a refusal holds for every watch of the login, and one request finds out when it is over", async () => {
+	const cache = folder();
+	const refusal: Reply = { status: 403, body: { message: "You have exceeded a secondary rate limit." } };
+	const first = fake(() => refusal, { cache });
+	assert.equal(await main(["-R", "o/r", "--pr", "5", "--once"], first.world), 69);
+	assert.equal(first.requests.length, 1);
+	const look = fake(green(), { cache }, 10);
+	assert.equal(await main(["-R", "o/r", "--pr", "6", "--status"], look.world), 69);
+	assert.equal(look.requests.length, 0);
+	assert.match(String(look.events.at(-1)?.why), /rate limit.* 50 s/);
+	// Still refused at 60 s: the wait doubles, also for a watch that starts later.
+	const still = fake((path, t) => (t < 100 ? refusal : green()(path, t)), { cache }, 10);
+	assert.equal(await main(["-R", "o/r", "--pr", "5"], still.world), 0);
+	assert.deepEqual(still.requests.slice(0, 3).map(({ t, status }) => [t, status]), [[60, 403], [180, 200], [180, 200]]);
+	// It was over for the others too.
+	const later = fake(green(), { cache }, 200);
+	assert.equal(await main(["-R", "o/r", "--pr", "5", "--status"], later.world), 0);
+});
+
+test("an answer another process got costs nothing again, and is never taken for a new one", async () => {
+	const cache = folder();
+	const first = fake(green(), { cache });
+	assert.equal(await main(["-R", "o/r", "--pr", "5", "--status"], first.world), 0);
+	const again = fake(green(), { cache }, 5);
+	assert.equal(await main(["-R", "o/r", "--pr", "5", "--status"], again.world), 0);
+	assert.ok(again.requests.length > 0);
+	assert.deepEqual(again.requests.filter(({ status }) => status === 200), []);
+	assert.deepEqual(again.events, first.events);
+	const pushed = fake(green({}, (path) => (path === "git/ref/heads/topic" ? { body: { object: { sha: NEXT } } } : undefined)), { cache }, 10);
+	assert.equal(await main(["-R", "o/r", "--pr", "5", "--status"], pushed.world), 0);
+	assert.equal(pushed.events.at(-1)?.sha, NEXT.slice(0, 10));
+	// Another login may not see what this one does.
+	const other = fake(green(), { cache, env: { GH_TOKEN: "y" } }, 15);
+	assert.equal(await main(["-R", "o/r", "--pr", "5", "--status"], other.world), 0);
+	assert.equal(other.requests.find(({ path }) => path === "pulls/5")?.status, 200);
+});
+
+test("a watch that waits asks no more often than GitHub wants, and still sees a push", async () => {
+	const quiet = (over: Json = {}, more: Answer = () => undefined): Answer =>
+		green(over, (path, t) =>
+			more(path, t) ??
+			(path === "git/ref/heads/topic" ? { headers: { "x-poll-interval": "300" }, body: { object: { sha: t < 400 ? HEAD : NEXT } } } : undefined));
+	const count = (github: ReturnType<typeof fake>, path: string) => github.requests.filter((r) => r.path === path).length;
+
+	const polling = fake(quiet({}, (path, t) =>
+		path === "pulls/5" ? { body: pull({ head: { sha: t < 405 ? HEAD : NEXT, ref: "topic", repo: { full_name: "o/r" } } }) } : undefined));
+	assert.equal(await main(["-R", "o/r", "--pr", "5", "--until", "merged", "--timeout", "900"], polling.world), 4);
+	assert.ok(count(polling, "git/ref/heads/topic") <= 8, `${count(polling, "git/ref/heads/topic")} looks at the branch`);
+	const seen = polling.requests.find(({ path }) => path.startsWith(`actions/runs?head_sha=${NEXT}`))?.t ?? Infinity;
+	assert.ok(seen <= 420, `the push was seen after ${seen - 400} s`);
+
+	// The event stream tells of the merge, so the watch looks only for an event that was missed.
+	const listening = fake(green(), { listen: () => ({ attached: () => true, stop: () => {} }) });
+	assert.equal(await main(["-R", "o/r", "--pr", "5", "--until", "merged", "--timeout", "900"], listening.world), 4);
+	assert.ok(count(listening, "pulls/5") <= 18, `${count(listening, "pulls/5")} looks at the pull request`);
+
+	// The deploy branch does not exist yet: each 404 costs a request.
+	const absent = fake(green({ state: "closed", merged: true, merged_at: at(0), merge_commit_sha: MERGE }, (path) =>
+		path === "contents/.github/ci-events.json" ? config({ branch: "deploy" }) : undefined));
+	assert.equal(await main(["-R", "o/r", "--pr", "5", "--until", "promoted", "--timeout", "600"], absent.world), 4);
+	assert.ok(count(absent, "branches/deploy") <= 11, `${count(absent, "branches/deploy")} looks for a branch that is not there`);
+});
+
+/** One clock for several watches: it moves to the next time when all of them sleep. */
+function sharedClock(watches: number) {
+	let now = START;
+	let awake = watches;
+	const sleeping: { until: number; wake: () => void }[] = [];
+	const move = () => {
+		if (awake > 0) return;
+		const next = sleeping.sort((a, b) => a.until - b.until).shift();
+		if (!next) return;
+		now = Math.max(now, next.until);
+		awake++;
+		next.wake();
+	};
+	const leave = () => {
+		awake--;
+		move();
+	};
+	return {
+		now: () => now,
+		sleep: (ms: number) =>
+			new Promise<void>((wake) => {
+				sleeping.push({ until: now + ms, wake });
+				leave();
+			}),
+		leave,
+	};
+}
+
+test("many watches on two machines are never refused, leave a share of the hour to others, and go on until the reset", async () => {
+	const [WATCHES, HOUR, LIMIT] = [12, 3600, 1500];
+	const clock = sharedClock(WATCHES);
+	const seconds = () => (clock.now() - START) / 1000;
+	// Each region of GitHub counts for itself, and this one's hours end at different times.
+	const regions = [{ reset: HOUR, used: 0 }, { reset: HOUR - 600, used: 0 }];
+	const sent: { machine: number; t: number; status: number }[] = [];
+	let least = LIMIT;
+	const watch = async (i: number) => {
+		const machine = i % 2;
+		const head = String(i).padStart(40, "0");
+		const github = fake((path, t) => {
+			if (path === `pulls/${i}`) return { body: pull({ number: i, head: { sha: head, ref: `topic-${i}`, repo: { full_name: "o/r" } } }) };
+			if (path === `git/ref/heads/topic-${i}`) return { headers: { "x-poll-interval": "300" }, body: { object: { sha: head } } };
+			if (path.startsWith(`actions/runs?head_sha=${head}`))
+				return { body: { workflow_runs: [1, 2].map((n) => run({ id: 10 * i + n, workflow_id: n, head_sha: head })) } };
+			// A step ends between two looks, so every look at a run's jobs costs a request.
+			if (path.includes("/jobs")) return { body: { jobs: [job({ steps: [{ name: `step ${t}`, number: 1, status: "in_progress", conclusion: null }] })] } };
+		}, { cache: machines[machine], now: clock.now, sleep: clock.sleep });
+		const world = {
+			...github.world,
+			fetch: async (url: string, init?: RequestInit) => {
+				const region = regions[url.includes("/pulls/") ? 0 : 1] as (typeof regions)[number];
+				if (seconds() >= region.reset) Object.assign(region, { reset: region.reset + HOUR, used: 0 });
+				const answer = await github.world.fetch(url, init);
+				// The login's other tools take a third of the hour, evenly.
+				const left = () => LIMIT - region.used - Math.floor((LIMIT / 3) * (1 - (region.reset - seconds()) / HOUR));
+				const refused = left() <= 0;
+				if (!refused && answer.status !== 304) region.used++;
+				least = Math.min(least, left());
+				sent.push({ machine, t: seconds(), status: refused ? 403 : answer.status });
+				const headers = {
+					...Object.fromEntries(answer.headers),
+					"x-ratelimit-limit": String(LIMIT),
+					"x-ratelimit-remaining": String(Math.max(left(), 0)),
+					"x-ratelimit-reset": String(START / 1000 + region.reset),
+				};
+				return refused ? new Response('{"message": "API rate limit exceeded"}', { status: 403, headers }) : new Response(answer.body, { status: answer.status, headers });
+			},
+		};
+		assert.equal(await main(["-R", "o/r", "--pr", String(i), "--timeout", String(HOUR - 601)], world), 4);
+		clock.leave();
+	};
+	const machines = [folder(), folder()];
+	await Promise.all(Array.from({ length: WATCHES }, (_, i) => watch(i)));
+	assert.deepEqual(sent.filter(({ status }) => status === 403), []);
+	assert.ok(least >= LIMIT * 0.08, `only ${least} of ${LIMIT} requests were left`);
+	for (const machine of [0, 1]) {
+		const times = sent.filter((r) => r.machine === machine).map(({ t }) => t);
+		for (let minute = 0; minute < 50; minute++) {
+			const together = times.filter((t) => t >= minute * 60 && t < (minute + 1) * 60).length;
+			assert.ok(together <= (minute === 0 ? 80 : 60), `${together} requests in minute ${minute}`);
+		}
+		assert.ok((times.at(-1) ?? 0) > HOUR - 900, `the last look was after ${times.at(-1)} s`);
+	}
+});
+
 // The template's own text, comment included.
 const TEXT_FILTER = `on:
   push:
@@ -764,7 +914,7 @@ test("a verified text-only change skips CI and follows the merge without waiting
 		if (path.startsWith("contents/.github/workflows/ci.yml?ref="))
 			return { body: { content: Buffer.from(workflow).toString("base64") } };
 		if (path === "contents/.github/ci-events.json") return config({ branch: "deploy", flux: true });
-		if (path === "git/ref/heads/deploy") return { body: { object: { sha: DEPLOYED } } };
+		if (path === "branches/deploy") return { body: { commit: { sha: DEPLOYED } } };
 		if (path === `compare/${MERGE}...${DEPLOYED}`) return { body: { status: "behind" } };
 		if (path === "pulls/5") return { body: pull({
 			changed_files: 2,

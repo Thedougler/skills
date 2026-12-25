@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { commits, type Kustomization, rollout } from "./flux.ts";
 import { Api, HttpError, optional, TimeUp, Unavailable, type World } from "./github.ts";
 import { rollout as imageRollout, releases, WORKLOADS, type Workload } from "./image.ts";
+import type { Listener } from "./listen.ts";
 import { EXIT, HELP, type Options, parse, STAGES, type Stage, UsageError, usage, type Verdict } from "./options.ts";
 import { type Merge, named, type Place, Report, short } from "./report.ts";
 import { failed, passed, type Run, Runs, SLOW } from "./runs.ts";
@@ -59,6 +60,7 @@ class Watch {
 	#reached = "";
 	#fresh = false;
 	#slow = false;
+	#listener: Listener | undefined;
 
 	constructor(world: World, options: Options, api: Api, head: string) {
 		this.#world = world;
@@ -89,9 +91,11 @@ class Watch {
 	}
 
 	/** Find the pull request's head: the tip of its branch, since the pull request itself lags behind a push. */
-	async #locate(maxAge: number) {
+	async #locate(maxAge: number, tipAge: number) {
 		if (!this.#pr) return;
 		const pull = await this.#visible(`pull request ${this.#pr}`, () => this.#api.get<Pull>(`pulls/${this.#pr}`, maxAge));
+		// GitHub asks for minutes between two looks at a branch (x-poll-interval). The pull request says when it moved since.
+		const moved = this.#pull !== null && this.#pull.head.sha !== pull.head.sha;
 		this.#pull = pull;
 		const { sha, ref, repo } = pull.head;
 		if (pull.merged) {
@@ -101,7 +105,7 @@ class Watch {
 		}
 		const branch = ref.split("/").map(encodeURIComponent).join("/");
 		const was = this.#place.head;
-		const tip = repo && (await optional(this.#api.get<Ref>(`/repos/${repo.full_name}/git/ref/heads/${branch}`, maxAge)));
+		const tip = repo && (await optional(this.#api.get<Ref>(`/repos/${repo.full_name}/git/ref/heads/${branch}`, moved ? 0 : tipAge)));
 		const head = tip ? tip.object.sha : sha;
 		if (head === was) return;
 		this.#place.head = head;
@@ -241,7 +245,7 @@ class Watch {
 		const pull = this.#pull;
 		if (pull?.head.sha === head && await skipsCi(this.#api, head, { pr: pull.number, count: pull.changed_files }))
 			return { is: "passed", sha: head, runs: 0, why: "CI is skipped by its paths-ignore filter" };
-		const workflows = await optional(this.#api.get<{ total_count: number }>("actions/workflows?per_page=1", Number.POSITIVE_INFINITY));
+		const workflows = await optional(this.#api.get<{ total_count: number }>("actions/workflows?per_page=1", SLOW));
 		if (workflows?.total_count === 0)
 			return this.#stages.length > 1
 				? { is: "passed", sha: head, runs: 0 }
@@ -318,8 +322,10 @@ class Watch {
 
 	/** The deploy branch's commit, once it contains the change. */
 	async #promotedTo(): Promise<string | null> {
-		const ref = await optional(this.#api.get<Ref>(`git/ref/heads/${this.#live.branch}`), [404]);
-		return ref && (await this.#contains(ref.object.sha)) ? ref.object.sha : null;
+		// `git/ref` has the same commit, but asks for 300 s between two looks (x-poll-interval).
+		const path = `branches/${encodeURIComponent(this.#live.branch ?? "")}`;
+		const branch = await optional(this.#api.get<{ commit: { sha: string } }>(path), [404]);
+		return branch && (await this.#contains(branch.commit.sha)) ? branch.commit.sha : null;
 	}
 
 	async #promoted(): Promise<Verdict> {
@@ -410,11 +416,11 @@ class Watch {
 			const fresh = this.#fresh;
 			this.#fresh = false;
 			if (fresh) this.#runs.jobsOpen = false;
-			await this.#locate(stage === "merged" || fresh ? 0 : SLOW);
+			await this.#locate(stage === "merged" || fresh ? 0 : SLOW, fresh ? 0 : SLOW);
 			if (this.#place.head !== head || this.#place.stage !== stage) continue;
 			const verdict = await this.#ask();
 			// The end of an old head is not the end: look for a push that the last look missed.
-			if (stage === "ci" && verdict.is !== "pending") await this.#locate(0);
+			if (stage === "ci" && verdict.is !== "pending") await this.#locate(0, 0);
 			if (this.#place.head !== head || this.#place.stage !== stage || this.#fresh) continue;
 			if (verdict.is !== "passed") return verdict;
 			this.#reached = verdict.sha ?? this.#reached;
@@ -426,15 +432,17 @@ class Watch {
 		}
 	}
 
-	/** How long to wait before the next look: longer when others need GitHub's limit, or when nothing happens for long. */
-	#interval(quiet: number) {
-		const { left } = this.#api;
-		const slow = left < 0.2;
+	/** How long to wait before the next look, when the last one `paid` for an answer or not, and nothing changed for `quiet` ms. */
+	#interval(quiet: number, paid: boolean) {
+		// An event tells of the merge, so a look is only for one that was missed.
+		const told = this.#place.stage === "merged" && this.#listener?.attached();
+		const usual = Math.max(this.#options.interval, told ? MINUTE : quiet > 10 * MINUTE ? SLOW : 0);
+		const paced = paid ? this.#api.paced(usual) : usual;
+		const slow = paced > usual && paced >= MINUTE;
 		if (slow && !this.#slow)
-			this.#report.print("waiting", { for: `GitHub's hourly limit: ${Math.round(left * 100)}% is left, so each look waits`, secs: 60 });
+			this.#report.print("waiting", { for: "GitHub's hourly limit, which is spent faster than its hour passes: looks are further apart", secs: Math.ceil(paced / 1000) });
 		this.#slow = slow;
-		const interval = slow ? Math.max(this.#options.interval, MINUTE) : this.#options.interval * (left < 0.5 ? 2 : 1);
-		return Math.max(interval, quiet > 10 * MINUTE ? SLOW : 0) * (0.9 + 0.2 * this.#world.random());
+		return paced * (0.9 + 0.2 * this.#world.random());
 	}
 
 	async start() {
@@ -468,14 +476,16 @@ class Watch {
 		if (!this.#pr && this.#place.stage === "ci" && this.#place.head)
 			await this.#report.tell(`head:${this.#place.head}`, "head", { sha: short(this.#place.head) });
 		let changes = -1;
+		let paid = -1;
 		let changed = this.#world.now();
 		let why: string | undefined;
 		let said = "";
 		let pause: AbortController | undefined;
-		const stop = !once && this.#pr && this.#world.listen?.(this.#api.repo, this.#pr, () => {
-			this.#fresh = true;
-			pause?.abort();
-		});
+		if (!once && this.#pr)
+			this.#listener = this.#world.listen?.(this.#api.repo, this.#pr, () => {
+				this.#fresh = true;
+				pause?.abort();
+			});
 		try {
 			for (;;) {
 				const verdict = await this.#judge();
@@ -491,9 +501,10 @@ class Watch {
 					said = why;
 				}
 				if (this.#api.changes !== changes) changed = this.#world.now();
-				changes = this.#api.changes;
+				const interval = this.#interval(this.#world.now() - changed, this.#api.paid !== paid);
+				({ changes, paid } = this.#api);
 				pause = new AbortController();
-				await this.#api.pause(this.#fresh ? 0 : this.#interval(this.#world.now() - changed), pause.signal);
+				await this.#api.pause(this.#fresh ? 0 : interval, pause.signal);
 				pause = undefined;
 			}
 		} catch (error) {
@@ -509,7 +520,7 @@ class Watch {
 			});
 			return EXIT.timeout;
 		} finally {
-			if (stop) stop();
+			this.#listener?.stop();
 		}
 	}
 

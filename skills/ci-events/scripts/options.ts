@@ -56,7 +56,8 @@ Options:
       --fail-fast          end at the first failed job
       --timeout <s>        end after this long with exit 4; the same command then continues
                            without repeating what it reported (default: no limit)
-      --interval <s>       seconds between looks (default 10); slower when GitHub's limit runs low
+      --interval <s>       seconds between looks (default 10); longer when GitHub's hourly limit would not last,
+                           or when an event tells of the change
       --settle <s>         optional caller-supplied delay after the last run (default 0)
       --lines <n>          most lines in a failure's cause (default 20)
       --log-dir <dir>      where failed jobs' logs go (default: the temporary folder)
@@ -90,6 +91,10 @@ green CI on the default branch:
 
 Login: GH_TOKEN, GITHUB_TOKEN, else gh's. Reading CI needs the permissions actions=read,
 contents=read and pull_requests=read.
+
+GitHub's rate limits: every call with the same login shares them through ~/.cache/ci-events (or
+XDG_CACHE_HOME), so run as many watches as there are changes. While GitHub refuses the login, a
+watch waits, and --status and --once exit 69 with the time to wait in why.
 
 Examples:
   ci-events --pr 123

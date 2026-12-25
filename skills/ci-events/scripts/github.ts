@@ -1,18 +1,25 @@
 // GitHub REST docs this follows, on docs.github.com: /rest/using-the-rest-api/best-practices-for-using-the-rest-api
-// (conditional requests, serial requests), /rest/using-the-rest-api/rate-limits-for-the-rest-api and
+// (conditional requests, serial requests, x-poll-interval, repeated errors) and
 // /rest/using-the-rest-api/troubleshooting-the-rest-api (x-accepted-github-permissions).
 /** GitHub's REST API, one request at a time, within the limits every other user of the login shares. */
+import { createHash } from "node:crypto";
+import { join } from "node:path";
+import { Limits } from "./limits.ts";
+import type { Listener } from "./listen.ts";
+import { Shared } from "./shared.ts";
 
 /** What the watcher needs from outside, so that a test can stand in for it. */
 export interface World {
 	env: Record<string, string | undefined>;
 	/** The folder for temporary files. */
 	tmp: string;
+	/** The folder for what the watches of this user share, whatever process they run in. */
+	cache: string;
 	fetch: (url: string, init?: RequestInit) => Promise<Response>;
 	/** A command's stdout; rejects when it fails, with `code: "ENOENT"` when it does not exist. */
 	exec: (command: string, args: string[]) => Promise<string>;
 	/** Wake the watcher when the pull request changes or its event stream attaches. */
-	listen?: (repo: string, pr: string, wake: () => void) => () => void;
+	listen?: (repo: string, pr: string, wake: () => void) => Listener;
 	now: () => number;
 	sleep: (ms: number, signal?: AbortSignal) => Promise<unknown>;
 	random: () => number;
@@ -36,52 +43,52 @@ export class Unavailable extends Error {}
 /** The time the caller gave is over. */
 export class TimeUp extends Error {}
 
-const MINUTE = 60_000;
-/** GitHub asks for an end after a number of tries, and for waits that double from a minute (`limitWait`): best practices, above. */
-const SECONDARY_TRIES = 5;
-/** Below this share of the hourly limit, the watch leaves the rest to others until the reset. */
-const RESERVE = 0.05;
+/** How long an answer of 404, or another refusal of one path, holds: each one costs a request of the hourly limit. */
+const REFUSED = 60_000;
 
 interface Answer {
 	etag: string | null;
 	body: unknown;
 	next: string | null;
+	/** How long GitHub asks a poller to wait before it asks for this again, in ms. */
+	poll: number;
 	at: number;
 }
 
-/** How long GitHub asks a refused caller to wait; null when the refusal is not about a limit. */
-function limitWait(response: Response, message: string, tries: number, now: number): number | null {
-	if (response.status !== 403 && response.status !== 429) return null;
-	const after = response.headers.get("retry-after");
-	if (after !== null && Number(after) >= 0) return Number(after) * 1000;
-	if (response.headers.get("x-ratelimit-remaining") === "0")
-		return Math.max(Number(response.headers.get("x-ratelimit-reset")) * 1000 - now, 0) + 1000;
-	return response.status === 429 || /rate limit/i.test(message) ? MINUTE * 2 ** tries : null;
-}
+const hash = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 32);
 
 export class Api {
 	readonly #answers = new Map<string, Answer>();
+	readonly #refused = new Map<string, { error: HttpError; at: number }>();
 	readonly #world: World;
 	readonly #token: string;
 	readonly #base: string;
+	readonly #limits: Limits;
+	/** The answers of every watch of this login, by the hash of their URL. */
+	readonly #shared: Shared;
+	readonly #start: number;
 	readonly repo: string;
 	/** When the caller's time is over. */
 	deadline = Number.POSITIVE_INFINITY;
-	/** Stop at `RESERVE` until the limit resets. */
+	/** Leave a share of the hourly limit to others. */
 	reserves = true;
 	/** Null for a single look; otherwise use the watch's poll interval until GitHub answers again. */
 	retryInterval: number | null = null;
 	/** Counts the answers that differed from the one before. */
 	changes = 0;
-	/** The share of the hourly limit that is left, 0 to 1. */
-	left = 1;
-	#reset = 0;
+	/** Counts the requests that cost some of the hourly limit: all but an unchanged answer (304). */
+	paid = 0;
 
 	constructor(repo: string, token: string, world: World) {
 		this.repo = repo;
 		this.#token = token;
 		this.#world = world;
 		this.#base = world.env.GITHUB_API_URL ?? "https://api.github.com";
+		this.#start = world.now();
+		// An answer and a limit belong to the login they were given to.
+		const login = hash(`${this.#base} ${token}`);
+		this.#shared = new Shared(join(world.cache, `answers-${login}`), this.#start);
+		this.#limits = new Limits(new Shared(join(world.cache, `limits-${login}`), this.#start), world.now);
 	}
 
 	/** Sleep, but not past the deadline. */
@@ -103,15 +110,36 @@ export class Api {
 		await this.pause(ms);
 	}
 
+	/** Wait for the end of a limit, and for a place among the requests of every watch of this login. */
+	async #turn() {
+		for (let placed = false; ; ) {
+			const limit = this.#limits.held(this.reserves);
+			if (limit === null) {
+				if (placed) return;
+				const ms = this.#limits.place();
+				if (ms === 0) return;
+				await this.pause(ms);
+				placed = true;
+				continue;
+			}
+			const { ms, why } = limit;
+			if (this.retryInterval === null) throw new Unavailable(`${why}, so nothing was asked: ask again in ${Math.ceil(ms / 1000)} s`);
+			await this.#wait(why, ms);
+			placed = false;
+		}
+	}
+
+	/** The time between two looks that cost something, for the hourly limit to last. */
+	paced(interval: number) {
+		return this.#limits.paced(interval);
+	}
+
 	async #fetch(url: string, headers: Record<string, string>): Promise<{ response: Response; text: string }> {
 		const what = `GET ${url.replace(`${this.#base}/`, "")}`;
-		let limits = 0;
 		let reported = false;
 		for (;;) {
-			if (this.reserves && this.left < RESERVE && this.#reset > this.#world.now()) {
-				await this.#wait("GitHub's hourly limit is nearly spent", this.#reset - this.#world.now() + 1000);
-				this.left = 1;
-			}
+			await this.#turn();
+			const asked = this.#world.now();
 			let failure: string;
 			try {
 				const response = await this.#world.fetch(url, {
@@ -124,21 +152,16 @@ export class Api {
 					},
 				});
 				const text = await response.text();
-				const limit = Number(response.headers.get("x-ratelimit-limit"));
-				if (limit > 0) {
-					this.left = Number(response.headers.get("x-ratelimit-remaining")) / limit;
-					this.#reset = Number(response.headers.get("x-ratelimit-reset")) * 1000;
+				this.#limits.saw(response.headers);
+				if (response.status !== 304) this.paid++;
+				if (response.ok || response.status === 304) {
+					this.#limits.accepted(asked);
+					return { response, text };
 				}
-				if (response.ok || response.status === 304) return { response, text };
 				const message = /"message":\s*"([^"]*)/.exec(text)?.[1] ?? "";
-				const wait = limitWait(response, message, limits, this.#world.now());
-				if (wait !== null) {
-					if (this.retryInterval === null) throw new Unavailable(`GitHub's rate limit: ${what} ${message}`);
-					if (limits++ >= SECONDARY_TRIES) throw new Unavailable(`GitHub keeps refusing: ${message || "rate limited"}`);
-					await this.#wait("GitHub's rate limit", wait);
-					this.left = 1;
-					continue;
-				}
+				const limited = this.#limits.refused(response, message, asked);
+				if (limited === "stop") throw new Unavailable(`GitHub keeps refusing: ${message || "rate limited"}`);
+				if (limited === "wait") continue;
 				if (response.status === 401)
 					throw new Unavailable("GitHub refuses this login (401): run `gh auth login`, or set GH_TOKEN to a valid token");
 				if (response.status < 500)
@@ -162,25 +185,51 @@ export class Api {
 		return path.startsWith("/") ? this.#base + path : `${this.#base}/repos/${this.repo}/${path}`;
 	}
 
-	/** An answer no older than `maxAge` ms. An unchanged one (304) costs nothing of the hourly limit. */
+	/** The newest answer that a watch of this login has. */
+	#known(url: string): Answer | undefined {
+		const own = this.#answers.get(url);
+		const at = this.#shared.at(hash(url));
+		if (at === null || (own && own.at >= at)) return own;
+		const text = this.#shared.read(hash(url));
+		if (text === null) return own;
+		const answer: Answer = { ...JSON.parse(text), at };
+		if (answer.etag !== own?.etag) this.changes++;
+		this.#answers.set(url, answer);
+		return answer;
+	}
+
+	/**
+	 * An answer no older than `maxAge` ms, or than GitHub asks a poller to wait; 0 asks GitHub in any case. An unchanged one
+	 * (304) costs nothing of the hourly limit, so an answer from before this process still saves a request.
+	 */
 	async #answer(path: string, maxAge: number): Promise<Answer> {
 		const url = this.#url(path);
-		const known = this.#answers.get(url);
-		if (known && this.#world.now() - known.at < maxAge) return known;
-		const { response, text } = await this.#fetch(url, known?.etag ? { "if-none-match": known.etag } : {});
-		if (response.status === 304 && known) {
-			known.at = this.#world.now();
+		const refused = this.#refused.get(url);
+		if (refused && this.#world.now() - refused.at < REFUSED) throw refused.error;
+		const known = this.#known(url);
+		const fresh = maxAge > 0 && known && known.at >= this.#start;
+		if (fresh && this.#world.now() - known.at < Math.max(maxAge, known.poll)) return known;
+		const asked = await this.#fetch(url, known?.etag ? { "if-none-match": known.etag } : {}).catch((error: unknown) => {
+			if (error instanceof HttpError) this.#refused.set(url, { error, at: this.#world.now() });
+			throw error;
+		});
+		const { headers, status } = asked.response;
+		const at = this.#world.now();
+		if (status === 304 && known) {
+			known.at = at;
+			this.#shared.confirm(hash(url), at);
 			return known;
 		}
 		this.changes++;
 		const answer = {
-			etag: response.headers.get("etag"),
-			body: JSON.parse(text) as unknown,
-			next: /<([^>]+)>;\s*rel="next"/.exec(response.headers.get("link") ?? "")?.[1] ?? null,
-			at: this.#world.now(),
+			etag: headers.get("etag"),
+			body: JSON.parse(asked.text) as unknown,
+			next: /<([^>]+)>;\s*rel="next"/.exec(headers.get("link") ?? "")?.[1] ?? null,
+			poll: Number(headers.get("x-poll-interval")) * 1000,
 		};
-		this.#answers.set(url, answer);
-		return answer;
+		this.#shared.write(hash(url), JSON.stringify(answer), at);
+		this.#answers.set(url, { ...answer, at });
+		return { ...answer, at };
 	}
 
 	/** `path` is below the repository, or starts with `/` for the API's root. */
