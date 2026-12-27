@@ -106,7 +106,7 @@ These usually come first, for a reason you can check:
 
 Choose the one that brings the goal closest for its effort. Then make the strongest case you can for the runner-up, and switch if that case is better.
 
-You are done when your reason names an outcome and would still hold with every label removed. "It has the `priority` label", "it blocks two issues" and "it's the oldest" describe a sort, so go back to the comparison.
+You are done when your reason names an outcome and would still hold with every label removed. "It's labeled `p0`, the others `p1` to `p3`", "it blocks two issues" and "it's the oldest" describe a sort, so go back to the comparison.
 
 ## 4. Check the winner
 
