@@ -7,6 +7,8 @@ description: Reasons out, from the project's goal, which one open GitHub issue o
 
 The result is **one** pick that can start now, and the argument for doing it before the others. Judge the way a good product owner would: start from the project's goal, then compare what each issue would change and what it costs to wait.
 
+If you have access to the scout subagent, you must delegate this task to the scout subagent and complete the issue it chooses.
+
 ## 1. Find the goal and list the open work
 
 **The goal** is what the project is trying to make true next. Take it from what the user said in this conversation, the README and any product or roadmap document, the umbrella issues and milestones, and the newest decision records. The last 20 merged pull requests show where the work is really going. When these disagree, follow the maintainer's latest word. Write down two short sentences before you compare any issues: the goal, and what people can't do yet that it needs. Describe the gap, not a fix for it: a sentence that hints at one issue makes that issue score higher. When you had to infer the goal, say so in the answer.
