@@ -33,7 +33,7 @@ const USAGE = "usage: ci-events [--pr <number|url> | --sha <sha> | --run <id>] [
 
 export const HELP = `${USAGE}
 
-Follow a change through GitHub Actions, and on to its merge and rollout. Prints one JSON line per
+Follow a change through GitHub Actions or Forgejo Actions, and on to its merge and rollout. Prints one JSON line per
 thing to act on, and a watch ends with a \`done\` line. It only reads.
 
 Target (default: the local HEAD commit):
@@ -51,7 +51,9 @@ Target (default: the local HEAD commit):
   --once                   report the selected stage without polling; exit 4 while it is pending
 
 Options:
-  -R, --repo <owner/repo>  repository (default: GH_REPO, GITHUB_REPOSITORY, else the git remote)
+  -R, --repo <[host/]owner/repo>
+                           repository (default: GH_REPO, GITHUB_REPOSITORY, else the git remote).
+                           Without a host, it is on the server of the checkout's remote, else on GitHub
   -w, --workflow <w>       only this workflow, by name or file (ci.yml); repeatable
       --fail-fast          end at the first failed job
       --timeout <s>        end after this long with exit 4; the same command then continues
@@ -71,15 +73,15 @@ Events:
   step_failed  a step failed and its job still runs
   job_failed   cause (the lines that name it), tasks (which failed), log (the whole log, for grep)
   passed       a stage before the last one passed: stage, sha
-  waiting      for a change in state, GitHub's limits, or GitHub to be reachable
+  waiting      for a change in state, GitHub's limits, or the server to be reachable
   resumed      this call continues one that was cut short after failures: reported (those it told)
   status       the answer of --status: stage, state, why
   done         conclusion, stage, sha, why, next (a command that helps)
   tool_error   ci-events itself broke
 
 Exit: 0 passed (or --status answered), 1 failed or cancelled, 2 usage, 3 nothing to follow (not
-found, or no run), 4 --timeout reached or --once pending, 6 blocked until someone acts, 69 GitHub, the login or Node
-is unavailable, 70 ci-events itself broke.
+found, or no run), 4 --timeout reached or --once pending, 6 blocked until someone acts, 69 the server, the login or
+Node is unavailable, 70 ci-events itself broke.
 
 What live means is the project's .github/ci-events.json on its default branch. Without it, live is
 green CI on the default branch:
@@ -89,8 +91,18 @@ green CI on the default branch:
   image: the workloads that run it, read with kubectl, run a release with the change, tagged
   <default branch>-<commit>. workflow: the file that builds it; a change it skips is live at once.
 
-Login: GH_TOKEN, GITHUB_TOKEN, else gh's. Reading CI needs the permissions actions=read,
+Login to GitHub: GH_TOKEN, GITHUB_TOKEN, else gh's. Reading CI needs the permissions actions=read,
 contents=read and pull_requests=read.
+
+On Forgejo, which a remote on the server of FORGEJO_URL selects, everything works the same, except:
+  login        FORGEJO_TOKEN, with the scopes read:repository and read:issue. Both variables can also be in
+               ~/.config/homelab/forgejo.env. With FORGEJO_TOKEN alone, any server but GitHub is Forgejo.
+  --run        the number in the run's URL
+  step_failed  never comes: Forgejo doesn't tell the steps of a job
+  job_failed   has the log and its cause when LOKI_URL, set beside the token, names a Loki that keeps the runners' logs
+  live         with flux, it comes from the commit statuses flux/<kustomization> on the deploy branch. kubectl,
+               where it reaches the cluster, only names the Kustomizations to wait for.
+               A change that was reverted since is not live
 
 GitHub's rate limits: every call with the same login shares them through ~/.cache/ci-events (or
 XDG_CACHE_HOME), so run as many watches as there are changes. While GitHub refuses the login, a
@@ -133,7 +145,7 @@ function atLeast(least: number, flag: string, value: string): number {
 	return n;
 }
 
-const PR_URL = /^https:\/\/[^/]+\/([^/]+\/[^/]+)\/pull\/(\d+)/;
+const PR_URL = /^https?:\/\/([^/:]+(?::\d+)?\/[^/]+\/[^/]+)\/pulls?\/(\d+)/;
 
 const FLAGS = {
 	pr: { type: "string" },
@@ -176,7 +188,8 @@ export function parse(args: string[]): Options {
 	if (pr !== undefined && !/^\d+$/.test(pr)) throw new UsageError(`--pr takes a number or a pull request URL, got "${pr}"`);
 	if (run !== undefined && !/^\d+$/.test(run)) throw new UsageError(`--run takes a run id, got "${run}"`);
 	if (sha !== undefined && !/^[0-9a-f]{7,40}$/i.test(sha)) throw new UsageError(`--sha takes a commit SHA, got "${sha}"`);
-	if (repo !== undefined && !/^[^/\s]+\/[^/\s]+$/.test(repo)) throw new UsageError(`--repo takes owner/repo, got "${repo}"`);
+	if (repo !== undefined && !/^(?:[^/\s]+\/)?[^/\s]+\/[^/\s]+$/.test(repo))
+		throw new UsageError(`--repo takes owner/repo or host/owner/repo, got "${repo}"`);
 	const stage = STAGES.find((name) => name === until);
 	if (!stage) throw new UsageError(`--until takes one of ${STAGES.join(", ")}, got "${until}"`);
 	if (run !== undefined && stage !== "ci") throw new UsageError("--run follows one run, so it takes no --until: use --pr or --sha");

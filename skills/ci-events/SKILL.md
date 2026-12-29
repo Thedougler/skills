@@ -1,11 +1,11 @@
 ---
 name: ci-events
-description: "Follows a change through GitHub Actions with the `ci-events` command: CI, merge, promotion and rollout, one JSON line per thing to act on. Use after a push, to wait for a merge, deploy or rollout, to learn why CI failed or a change is stuck, or to ask once where a change stands."
+description: "Follows a change through GitHub Actions or Forgejo Actions with the `ci-events` command: CI, merge, promotion and rollout, one JSON line per thing to act on. Use after a push, to wait for a merge, deploy or rollout, to learn why CI failed or a change is stuck, or to ask once where a change stands."
 ---
 
 # ci-events
 
-`ci-events` is the one watch from push to live. It prints few JSON lines, and a watch ends with a `done` line that says how it went. Watches share GitHub's rate limits and pace themselves, so run one for every change you follow, however many that is. With many running, a look can take longer than `--interval`: leave the flag at its default.
+`ci-events` is the one watch from push to live. It prints few JSON lines, and a watch ends with a `done` line that says how it went. Watches share GitHub's rate limits and pace themselves, and Forgejo has none, so run one for every change you follow, however many that is. With many running, a look can take longer than `--interval`: leave the flag at its default.
 
 ```sh
 ci-events --pr 123 --until live
@@ -22,7 +22,7 @@ ci-events --pr 123 --until live
 
 By default the watch names only the jobs that failed. With `-v`, it also prints a `job` line with a `conclusion` as each job ends. When you wait for one job of several, add `job` to the events `notify` passes on, and stop the watch when that job's line arrives.
 
-Outside a checkout, add `-R owner/repo`. `ci-events --help` lists every flag, event, exit code and login option.
+In a checkout, `ci-events` follows the repository of the `origin` remote, on GitHub or on [Forgejo](#on-forgejo). For a GitHub repository outside a checkout, add `-R owner/repo`. For another server than the checkout's, name it: `-R github.com/owner/repo`, or give `--pr` the pull request's URL. `ci-events --help` lists every flag, event, exit code and login option.
 
 ## Run the watch
 
@@ -51,9 +51,9 @@ The watch runs in the session that delivers the change. A subagent reports its p
 | `done`, exit 3 | There was nothing to follow. `why` says whether the target is missing or no workflow ran for it. |
 | `done`, exit 4 | `timeout` means `--timeout` ended the watch, not the change. Run the same command again to go on. `pending` means `--once` found the stage unfinished. |
 | `done`, exit 6 | `why` names what blocks the watch: a draft, a conflict, or a rollout this machine can't see. Clear that, or report it. `next`, when present, is a command that helps. |
-| `done`, exit 69 | `why` names what is missing: the login, a permission or GitHub itself. When it names a rate limit and says in how many seconds to ask again, asking sooner gets the same answer: start a watch, which waits by itself, instead of repeating `--status` or `--once`. |
+| `done`, exit 69 | `why` names what is missing: the login, a permission or the server itself. When it names a rate limit and says in how many seconds to ask again, asking sooner gets the same answer: start a watch, which waits by itself, instead of repeating `--status` or `--once`. |
 | `status`, exit 0 | Read `stage`, `state` and `why`. Exit 0 means that it answered, not that the change passed. |
-| `head`, `passed`, `queued`, `waiting` | Nothing. They say which commit is followed, which stage has passed, and that the watch waits for a runner or for GitHub, such as for its rate limit. |
+| `head`, `passed`, `queued`, `waiting` | Nothing. They say which commit is followed, which stage has passed, and that the watch waits for a runner or for the server, such as for GitHub's rate limit. |
 | `run`, `job`, `run_completed` | With `-v` only: a run is followed, a job ended, a run ended. Read `conclusion` for the one you wait for. |
 | `resumed` | Act on the failures in `reported`, unless you already have: an earlier call told them. |
 | No line, exit 2 | The command is wrong. The error output says how, with a correct example. |
@@ -81,11 +81,26 @@ A project that ships an image, which another repository's manifests run:
 
 `image` is the image without a tag, and `workflow` is the workflow file that builds it on the default branch. Live then needs every workload that runs a release of the image to have rolled out one that contains the change. A release's tag is `<default branch>-<commit>`, with anything after another hyphen, such as `main-1a2b3c4d5e6f-1798022712`. Other tags, such as a preview's, don't count. A change that `workflow` skips has nothing to roll out, so it is live once CI passes on the default branch.
 
-Both forms read the cluster with `kubectl` and its current context. Without cluster access, the watch ends at the last stage it can see and says so.
+On GitHub, both forms read the cluster with `kubectl` and its current context. Without cluster access, the watch ends at the last stage it can see and says so.
+
+## On Forgejo
+
+The command, its options, its events and its exit codes are the same. `ci-events` takes the `origin` remote for Forgejo when it is on the server of `FORGEJO_URL`, or, with `FORGEJO_TOKEN` alone, on any server but GitHub. These parts differ:
+
+| Part | On Forgejo |
+|---|---|
+| Login | `FORGEJO_TOKEN`, a token that can read the repository and its issues. Set `FORGEJO_URL` and `FORGEJO_TOKEN` in the environment or in `~/.config/homelab/forgejo.env`. |
+| `--run <id>` | The number in the run's URL. |
+| `step_failed` | Never comes, because Forgejo doesn't tell the steps of a job. |
+| `job_failed` | Has `log` and a `cause` from it when `LOKI_URL`, set in the same places, names a Loki that keeps the runners' logs. Forgejo's API has no logs, so without Loki `cause` gives the job's page. |
+| `live` with `"flux": true` | Comes from the commit statuses `flux/<kustomization>` that Flux sets on the deploy branch. Set the Provider's `commitStatusExpr` to `'flux/' + event.involvedObject.name`. |
+| `live` with an `image` | Works only when `workflow` is a workflow of the project itself. |
+
+The statuses also say what happened to an earlier change. A change that a later pull request or `git revert` undid ends with exit 1, and `why` names the revert. When `kubectl` reaches the cluster that applies the repository, `ci-events` waits for exactly its Kustomizations. Otherwise it waits for those that reported on the last deployed commits. A change that removes a Kustomization then stays `pending` until the next deployment, and `why` names that Kustomization.
 
 ## Install the command
 
-`ci-events` needs Node 22.18 or later and a GitHub login (`gh auth login`, or `GH_TOKEN`). When it isn't on `PATH`, run `scripts/ci-events.ts` from this skill's folder by its absolute path, or link it once:
+`ci-events` needs Node 22.18 or later and a login: for GitHub `gh auth login` or `GH_TOKEN`, and for Forgejo [a token](#on-forgejo). When it isn't on `PATH`, run `scripts/ci-events.ts` from this skill's folder by its absolute path, or link it once:
 
 ```sh
 ln -s "<this skill's folder>/scripts/ci-events.ts" ~/.local/bin/ci-events
@@ -93,4 +108,4 @@ ln -s "<this skill's folder>/scripts/ci-events.ts" ~/.local/bin/ci-events
 
 ## Repair the command
 
-Fix the cause in the skill's source repository, not in an installed copy, which the next update replaces. Add a case to `scripts/ci-events.test.ts` that fails on it, and run `node --test scripts/ci-events.test.ts` until it passes. `scripts/watch.ts` holds the stages, `scripts/github.ts` the requests, `scripts/limits.ts` the rate limits, `scripts/shared.ts` the files that processes share, and `scripts/cause.ts` the choice of failure lines.
+Fix the cause in the skill's source repository, not in an installed copy, which the next update replaces. Add a case to `scripts/ci-events.test.ts` that fails on it, or to `scripts/forgejo.test.ts` when it is about Forgejo, and run `node --test scripts/*.test.ts` until it passes. `scripts/watch.ts` holds the stages, `scripts/target.ts` the choice of the server and its login, `scripts/github.ts` the requests, `scripts/forgejo.ts` what Forgejo answers in GitHub's shapes, `scripts/limits.ts` the rate limits, `scripts/shared.ts` the files that processes share, and `scripts/cause.ts` the choice of failure lines.

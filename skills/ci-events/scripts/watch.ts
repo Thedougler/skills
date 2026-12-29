@@ -1,14 +1,15 @@
 /** Follow one change from its CI to its rollout: what each stage waits for, and when the watch ends. */
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { commits, type Kustomization, rollout } from "./flux.ts";
-import { Api, HttpError, optional, TimeUp, Unavailable, type World } from "./github.ts";
+import { commits, FOLLOWERS, followers, type Kustomization, reported, rollout, type Said, type Status, said } from "./flux.ts";
+import { type Api, HttpError, optional, TimeUp, Unavailable, type World } from "./github.ts";
 import { rollout as imageRollout, releases, WORKLOADS, type Workload } from "./image.ts";
 import type { Listener } from "./listen.ts";
 import { EXIT, HELP, type Options, parse, STAGES, type Stage, UsageError, usage, type Verdict } from "./options.ts";
 import { type Merge, named, type Place, Report, short } from "./report.ts";
 import { failed, passed, type Run, Runs, SLOW } from "./runs.ts";
 import { skipsCi } from "./skip.ts";
+import { connect, isAbsent } from "./target.ts";
 
 interface Pull {
 	number: number;
@@ -17,13 +18,25 @@ interface Pull {
 	merged_at: string;
 	merge_commit_sha: string;
 	draft: boolean;
-	/** Null while GitHub works it out. */
+	/** Null while the server works it out. */
 	mergeable: boolean | null;
 	mergeable_state: string;
 	auto_merge: object | null;
 	changed_files: number;
 	head: { sha: string; ref: string; repo: { full_name: string } | null };
 	base: { ref: string; repo: { default_branch: string } };
+}
+/** A closed pull request, or a commit, that can undo a change. */
+interface Undoing {
+	/** What to call it. */
+	name: string;
+	/** Its commit on the default branch. */
+	sha: string;
+	text: string;
+}
+interface Commit {
+	sha: string;
+	commit: { message: string };
 }
 interface Ref {
 	object: { sha: string };
@@ -41,6 +54,8 @@ interface Live {
 class NotFound extends Error {}
 
 const MINUTE = 60_000;
+/** How many commits of the deploy branch are searched for what Flux said last. */
+const SEARCHED = 30;
 const CONFIG = ".github/ci-events.json";
 const EXAMPLE = '{"live": {"branch": "deploy", "flux": true}} or {"live": {"image": "ghcr.io/owner/app", "workflow": "image.yml"}}';
 
@@ -61,6 +76,7 @@ class Watch {
 	#fresh = false;
 	#slow = false;
 	#listener: Listener | undefined;
+	#clusterFollows = true;
 
 	constructor(world: World, options: Options, api: Api, head: string) {
 		this.#world = world;
@@ -68,7 +84,7 @@ class Watch {
 		this.#api = api;
 		this.#pr = options.pr;
 		this.#place = { stage: "ci", head, merge: null };
-		const folder = options.logDir ?? join(world.tmp, "ci-events", api.repo.replace("/", "-"));
+		const folder = options.logDir ?? join(world.tmp, "ci-events", [api.forge.host, api.repo.replace("/", "-")].filter(Boolean).join("-"));
 		const target = options.pr ? `pr-${options.pr}` : options.run ? `run-${options.run}` : `sha-${head}`;
 		const name = [target, options.until, ...options.workflow].join("-");
 		this.#report = new Report(world, folder, name, this.#place, options.status ? "status" : options.once ? "once" : "watch");
@@ -85,8 +101,9 @@ class Watch {
 
 	/** A missing target is not a pending stage. */
 	async #visible<T>(what: string, ask: () => Promise<T>): Promise<T> {
+		const { host } = this.#api.forge;
 		const found = await optional(ask(), [404, 422]);
-		if (found === null) throw new NotFound(`${what} is not in ${this.#api.repo}, or this login can't see it`);
+		if (found === null) throw new NotFound(`${what} is not in ${this.#api.repo}${host ? ` on ${host}` : ""}, or this login can't see it`);
 		return found;
 	}
 
@@ -113,7 +130,7 @@ class Watch {
 		await this.#report.tell(`head:${head}`, "head", { sha: short(head), pr: pull.number, ...(was ? { was: short(was) } : {}) });
 	}
 
-	/** GitHub has worked out, for this head, that it conflicts with its base. */
+	/** The server has worked out, for this head, that it conflicts with its base. */
 	#conflicts() {
 		return this.#pull?.mergeable === false && this.#pull.head.sha === this.#place.head;
 	}
@@ -221,7 +238,7 @@ class Watch {
 		if (failFast && broken.length > 0) return { is: "failed", why: `${this.#runs.failures(broken)} failed` };
 		const open = runs.filter((run) => run.status !== "completed");
 		if (runs.some((run) => run.conclusion === "action_required") || (open.length > 0 && open.every((run) => run.status === "waiting")))
-			return { is: "blocked", why: "a run waits for someone's approval on GitHub" };
+			return { is: "blocked", why: `a run waits for someone's approval on ${this.#api.forge.name}` };
 		if (open.length > 0) return doing;
 		if (!only) {
 			if (!this.#runs.settled(listed)) return { is: "pending", state: "waiting", why: "every run ended; waiting for runs they start" };
@@ -235,9 +252,10 @@ class Watch {
 
 	async #noRun(others: readonly Run[]): Promise<Verdict> {
 		const { head } = this.#place;
+		const onGitHub = this.#api.forge.name === "GitHub";
 		// https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request
 		if (this.#conflicts())
-			return { is: "blocked", why: "the pull request has a merge conflict, so GitHub starts no run: merge its base branch into it" };
+			return { is: "blocked", why: `the pull request has a merge conflict${onGitHub ? ", so GitHub starts no run" : ""}: merge its base branch into it` };
 		if (!this.#pr) await this.#visible(`commit ${short(head)}`, () => this.#api.get(`commits/${head}`, Number.POSITIVE_INFINITY));
 		if (await this.#runs.findUnlisted(head, others)) return this.#ci();
 		if (this.#pull?.state === "closed") return { is: "no_run", why: "the pull request closed without a CI run" };
@@ -264,7 +282,10 @@ class Watch {
 			return { is: "blocked", why: `merged into ${pull.base.ref}, not ${default_branch}: it goes on when that branch is merged` };
 		}
 		if (pull.state === "closed") return { is: "blocked", why: "the pull request was closed without a merge" };
-		if (pull.draft) return { is: "blocked", why: "the pull request is a draft", next: `gh pr ready ${pull.number} -R ${this.#api.repo}` };
+		if (pull.draft)
+			return this.#api.forge.name === "GitHub"
+				? { is: "blocked", why: "the pull request is a draft", next: `gh pr ready ${pull.number} -R ${this.#api.repo}` }
+				: { is: "blocked", why: "the pull request is a draft: take `WIP:` off its title" };
 		if (this.#conflicts()) return { is: "blocked", why: "the pull request has a merge conflict: merge its base branch into it" };
 		const facts = `merge state: ${pull.mergeable_state}${elsewhere ? `, base: ${pull.base.ref}` : ""}`;
 		const waiting = (why: string): Verdict => ({ is: "pending", state: "waiting", why: `CI passed, not merged yet; ${why}` });
@@ -370,6 +391,63 @@ class Watch {
 		return rollout(items, this.#live.branch ?? this.#merge.branch, await this.#containing(commits(items)));
 	}
 
+	/** The rollout, from what Flux wrote on the commits of the deploy branch. */
+	async #statusRollout(): Promise<Verdict> {
+		const { sha, branch } = this.#merge;
+		const deploy = this.#live.branch ?? branch;
+		const { commit: tip } = await this.#api.get<{ commit: { sha: string } }>(`branches/${encodeURIComponent(deploy)}`);
+		const { commits: since } = await this.#api.get<{ commits: Commit[] }>(`compare/${sha}...${tip.sha}`);
+		const holding = new Set([sha, ...since.map((commit) => commit.sha)]);
+		const undone = since.length > 0 ? await this.#undoing(since, holding) : undefined;
+		if (undone) {
+			const own = said(await this.#api.list<Status>(`commits/${sha}/statuses`, undefined, SLOW));
+			const broken = [...own].flatMap(([name, { state, why }]) => (state === "failed" ? [`${name} (${why})`] : []));
+			const failure = broken.length > 0 ? `Flux could not roll out ${named(broken)}, and ` : "";
+			return { is: "failed", why: `${failure}${undone.name} reverted the change` };
+		}
+		// Every Kustomization reports on each commit that Flux applies, unless the next one comes first. So the last two
+		// commits with a report name them all, also while the tip has only some.
+		const last = new Map<string, Said & { commit: string; contains: boolean }>();
+		let earlier = 0;
+		for (const { sha: commit } of await this.#api.list<Commit>(`commits?sha=${tip.sha}&per_page=${SEARCHED}`, undefined, Number.POSITIVE_INFINITY)) {
+			const words = said(await this.#api.list<Status>(`commits/${commit}/statuses`, undefined, commit === tip.sha ? 0 : SLOW));
+			for (const [name, word] of words) if (!last.has(name)) last.set(name, { ...word, commit, contains: holding.has(commit) });
+			if (words.size > 0 && commit !== tip.sha && ++earlier === 2) break;
+		}
+		// Asked after the statuses: a Kustomization that the change adds exists once its parent has reported.
+		const names = (await this.#followers()) ?? [...last.keys()];
+		if (names.length === 0)
+			return { is: "blocked", why: `rollout not observable: Flux set no commit status flux/* on the last commits of ${deploy}` };
+		return reported(names, last);
+	}
+
+	/** What of the deployed commits `since` the change undid it, unless that was undone too. */
+	async #undoing(since: readonly Commit[], holding: ReadonlySet<string>): Promise<Undoing | undefined> {
+		const pulls = await this.#api.list<Pull & { title: string; body: string }>("pulls?state=closed", undefined, SLOW);
+		const later: Undoing[] = [
+			...pulls
+				.filter((pull) => pull.merged && holding.has(pull.merge_commit_sha))
+				.map((pull) => ({ name: `#${pull.number}`, sha: pull.merge_commit_sha, text: `${pull.title}\n${pull.body}` })),
+			...since.map(({ sha, commit }) => ({ name: short(sha), sha, text: commit.message })),
+		];
+		const undoing = (sha: string): Undoing | undefined => {
+			const start = sha.slice(0, 12);
+			// `git revert` names the commit, and a list of reverted changes has it in parentheses.
+			const names = new RegExp(`reverts commit ${start}|^revert[^]*\\(${start}`, "i");
+			return later.find((one) => one.sha !== sha && names.test(one.text) && !undoing(one.sha));
+		};
+		return undoing(this.#merge.sha);
+	}
+
+	/** The Kustomizations that apply this repository; null when no cluster that kubectl reaches does. */
+	async #followers(): Promise<string[] | null> {
+		if (!this.#clusterFollows) return null;
+		const items = await this.#cluster<Kustomization>(FOLLOWERS);
+		const names = Array.isArray(items) ? followers(items, this.#api.repo) : null;
+		this.#clusterFollows = names !== null;
+		return names;
+	}
+
 	async #imageRollout(image: string): Promise<Verdict> {
 		const { workflow } = this.#live;
 		const { at, branch } = this.#merge;
@@ -395,7 +473,10 @@ class Watch {
 			merged: () => this.#merged(),
 			main: () => this.#main(),
 			promoted: () => this.#promoted(),
-			live: () => (this.#live.image ? this.#imageRollout(this.#live.image) : this.#fluxRollout()),
+			live: () => {
+				if (this.#live.image) return this.#imageRollout(this.#live.image);
+				return this.#api.forge.name === "GitHub" ? this.#fluxRollout() : this.#statusRollout();
+			},
 		};
 		try {
 			return await stages[this.#place.stage]();
@@ -481,7 +562,7 @@ class Watch {
 		let why: string | undefined;
 		let said = "";
 		let pause: AbortController | undefined;
-		if (!once && this.#pr)
+		if (!once && this.#pr && this.#api.forge.name === "GitHub")
 			this.#listener = this.#world.listen?.(this.#api.repo, this.#pr, () => {
 				this.#fresh = true;
 				pause?.abort();
@@ -545,42 +626,10 @@ class Watch {
 	}
 }
 
-/** The command does not exist on this machine. */
-const isAbsent = (error: unknown) => error instanceof Error && "code" in error && error.code === "ENOENT";
-
 /** The last line a failed command said. */
 function lastLine(error: unknown): string {
 	const said = error instanceof Error && "stderr" in error && typeof error.stderr === "string" && error.stderr.trim();
 	return (said || String(error)).split("\n").at(-1)?.slice(0, 300) ?? "";
-}
-
-async function findRepo(world: World): Promise<string> {
-	const given = world.env.GH_REPO || world.env.GITHUB_REPOSITORY;
-	if (given) return given.split("/").slice(-2).join("/");
-	const remotes = await world.exec("git", ["config", "--get-regexp", String.raw`^remote\..*\.(url|gh-resolved)$`]).catch(() => "");
-	const urls = new Map<string, string>();
-	let chosen = "";
-	for (const line of remotes.split("\n")) {
-		const [, name = "", key, value = ""] = /^remote\.(.+)\.(url|gh-resolved) (.+)$/.exec(line) ?? [];
-		if (key === "url") urls.set(name, value);
-		// What `gh repo set-default` chose: this remote, or another repository by its name.
-		if (key === "gh-resolved") chosen = value === "base" ? name : value;
-	}
-	if (chosen && !urls.has(chosen)) return chosen;
-	const url = urls.get(chosen) ?? urls.get("upstream") ?? urls.get("origin") ?? "";
-	const repo = /[/:]([^/:]+\/[^/]+?)(?:\.git)?\/?$/.exec(url)?.[1];
-	if (!repo) throw new UsageError("no GitHub repository here: name it with -R owner/repo");
-	return repo;
-}
-
-async function findToken(world: World): Promise<string> {
-	const given = world.env.GH_TOKEN || world.env.GITHUB_TOKEN;
-	if (given) return given;
-	const token = await world.exec("gh", ["auth", "token"]).catch((error: unknown) => {
-		const problem = isAbsent(error) ? "gh is not installed" : "gh is not logged in";
-		throw new Unavailable(`${problem}, and GH_TOKEN is not set: run \`gh auth login\`, or set GH_TOKEN`);
-	});
-	return token.trim();
 }
 
 export async function main(argv: string[], world: World): Promise<number> {
@@ -594,14 +643,14 @@ export async function main(argv: string[], world: World): Promise<number> {
 			world.print(HELP);
 			return EXIT.success;
 		}
-		const repo = options.repo ?? (await findRepo(world));
+		const api = await connect(options, world);
 		let head = options.sha ?? "";
 		if (!options.pr && !options.run && !options.sha) {
 			head = await world.exec("git", ["rev-parse", "HEAD"]).catch(() => {
 				throw new UsageError("no commit here to follow: name a target with --pr, --sha or --run");
 			});
 		}
-		const watch = new Watch(world, options, new Api(repo, await findToken(world), world), head.trim());
+		const watch = new Watch(world, options, api, head.trim());
 		await watch.start();
 		return options.status ? await watch.answer() : await watch.watch();
 	} catch (error) {
@@ -611,7 +660,7 @@ export async function main(argv: string[], world: World): Promise<number> {
 		}
 		if (error instanceof NotFound) return done("not_found", error, EXIT.nothing);
 		if (error instanceof TimeUp)
-			return done("timeout", new Error("GitHub did not answer in time, or its limit holds the answer back: ask again later"), EXIT.timeout);
+			return done("timeout", new Error("the server did not answer in time, or its limit holds the answer back: ask again later"), EXIT.timeout);
 		if (error instanceof Unavailable || error instanceof HttpError) return done("unavailable", error, EXIT.unavailable);
 		throw error;
 	}

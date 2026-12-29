@@ -1,9 +1,10 @@
-/** Whether Flux runs a change, from `kubectl get kustomizations.kustomize.toolkit.fluxcd.io -A -o json`. */
+/** Whether Flux runs a change: from its Kustomizations in a cluster, or from the statuses that it sets on commits. */
 import type { Verdict } from "./options.ts";
 
 export interface Kustomization {
+	kind?: string;
 	metadata: { name: string; namespace: string };
-	spec: { suspend?: boolean };
+	spec: { suspend?: boolean; sourceRef?: { kind: string; name: string; namespace?: string } };
 	status?: {
 		lastAppliedRevision?: string;
 		lastAttemptedRevision?: string;
@@ -20,6 +21,28 @@ const NAMED = 3;
 function revision(text: string | undefined) {
 	const match = REVISION.exec(text ?? "");
 	return match ? { branch: match[1] as string, sha: match[2] as string } : null;
+}
+
+interface GitSource {
+	kind: "GitRepository";
+	metadata: { name: string; namespace: string };
+	spec: { url: string };
+}
+export const FOLLOWERS = "kustomizations.kustomize.toolkit.fluxcd.io,gitrepositories.source.toolkit.fluxcd.io";
+
+/** The Kustomizations that Flux applies from `repo` on a server other than GitHub; null when this cluster doesn't follow it. */
+export function followers(items: readonly (Kustomization | GitSource)[], repo: string): string[] | null {
+	const key = (namespace: string, name: string) => `${namespace}/${name}`;
+	const sources = new Set<string>();
+	for (const { kind, metadata, spec } of items) {
+		if (kind !== "GitRepository" || !("url" in spec) || /[@/.]github\.com[:/]/.test(spec.url)) continue;
+		if (spec.url.replace(/(?:\.git)?\/?$/, "").endsWith(`/${repo}`)) sources.add(key(metadata.namespace, metadata.name));
+	}
+	const names = items.flatMap(({ kind, metadata, spec }) => {
+		const from = kind === "Kustomization" && "sourceRef" in spec && !spec.suspend ? spec.sourceRef : undefined;
+		return from?.kind === "GitRepository" && sources.has(key(from.namespace ?? metadata.namespace, from.name)) ? [metadata.name] : [];
+	});
+	return names.length > 0 ? names : null;
 }
 
 /** The commits the verdict has to compare with the change. */
@@ -58,10 +81,63 @@ export function rollout(items: readonly Kustomization[], branch: string, contain
 	const all = ready + waiting.length;
 	if (all === 0) return { is: "blocked", why: `rollout not observable: the cluster has no Flux Kustomization that follows ${branch}` };
 	if (waiting.length === 0) return { is: "passed", kustomizations: all };
+	return unfinished(all, waiting);
+}
+
+/** A commit status, as GitHub's API shows it. */
+export interface Status {
+	id: number;
+	context: string;
+	state: string;
+	description: string | null;
+}
+/** What Flux says of one Kustomization at one commit. */
+export interface Said {
+	state: "ready" | "failed" | "waiting";
+	why: string;
+}
+
+/**
+ * Flux's commit statuses, by Kustomization. Their context is `flux/<name>`: the Provider's `commitStatusExpr` is
+ * `'flux/' + event.involvedObject.name`.
+ * Context7: /fluxcd/notification-controller at v1.10.2, internal/notifier/gitea.go. Every event without an error becomes `success`, such as "dependency not ready", so only the
+ * reason in the description tells that a Kustomization is Ready.
+ */
+export function said(statuses: readonly Status[]): Map<string, Said> {
+	const newest = new Map<string, Said>();
+	for (const { context, state, description } of [...statuses].sort((a, b) => b.id - a.id)) {
+		const name = /^flux\/(.+)$/.exec(context)?.[1];
+		if (!name || newest.has(name)) continue;
+		const why = description ?? "";
+		const ready = state === "success" && why === "reconciliation succeeded";
+		newest.set(name, { why, state: ready ? "ready" : state === "failure" || state === "error" ? "failed" : "waiting" });
+	}
+	return newest;
+}
+
+/** Live when the last word on every Kustomization in `names` is that it is Ready, on a commit that contains the change. */
+export function reported(names: Iterable<string>, last: ReadonlyMap<string, Said & { commit: string; contains: boolean }>): Verdict {
+	const all = [...names];
+	const waiting: string[] = [];
+	for (const name of all) {
+		const word = last.get(name);
+		if (word?.contains && word.state === "failed")
+			return {
+				is: "failed",
+				why: `Flux could not roll out ${name} at ${word.commit.slice(0, 10)}: ${word.why}`,
+				next: `kubectl get kustomizations.kustomize.toolkit.fluxcd.io -A --field-selector metadata.name=${name} -o yaml`,
+			};
+		if (!word?.contains || word.state !== "ready") waiting.push(name);
+	}
+	if (waiting.length === 0) return { is: "passed", kustomizations: all.length };
+	return unfinished(all.length, waiting);
+}
+
+function unfinished(all: number, waiting: readonly string[]): Verdict {
 	const more = waiting.length > NAMED ? ` and ${waiting.length - NAMED} more` : "";
 	return {
 		is: "pending",
 		state: "running",
-		why: `${ready} of ${all} Kustomizations rolled out; waiting for ${waiting.slice(0, NAMED).join(", ")}${more}`,
+		why: `${all - waiting.length} of ${all} Kustomizations rolled out; waiting for ${waiting.slice(0, NAMED).join(", ")}${more}`,
 	};
 }

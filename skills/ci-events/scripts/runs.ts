@@ -8,7 +8,7 @@ export interface Run {
 	id: number;
 	name: string;
 	path: string;
-	workflow_id: number;
+	workflow_id: number | string;
 	event: string;
 	status: string;
 	conclusion: string | null;
@@ -26,7 +26,8 @@ interface Step extends StepTimes {
 	conclusion: string | null;
 }
 interface Job extends StepTimes {
-	id: number;
+	/** Text for a job that no runner took on Forgejo, which has numbers for the others alone. */
+	id: number | string;
 	name: string;
 	status: string;
 	conclusion: string | null;
@@ -280,7 +281,7 @@ export class Runs {
 			cause:
 				found.length > 0
 					? found.slice(0, this.#options.lines).map((line) => line.slice(0, LONGEST))
-					: ["GitHub kept no log and gave no reason"],
+					: [this.#api.noLog(job.html_url)],
 			...(missing.length > 0 ? { missing } : {}),
 			log: text === null ? null : await this.#report.save(`${job.id}.log`, plain(text)),
 		};

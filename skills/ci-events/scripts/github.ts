@@ -27,7 +27,24 @@ export interface World {
 	note: (line: string) => void;
 }
 
-/** GitHub refused a request for good. */
+/** A server that holds repositories, and the login to it. */
+export interface Forge {
+	name: "GitHub" | "Forgejo";
+	/** The root of its API. */
+	api: string;
+	/** The server's name, for one that not everybody shares. */
+	host?: string;
+	/** What to do when it refuses the login. */
+	login: string;
+}
+
+export const github = (env: World["env"]): Forge => ({
+	name: "GitHub",
+	api: env.GITHUB_API_URL ?? "https://api.github.com",
+	login: "run `gh auth login`, or set GH_TOKEN to a valid token",
+});
+
+/** The server refused a request for good. */
 export class HttpError extends Error {
 	readonly status: number;
 	/** The token permission the endpoint accepts, such as `actions=read`, when GitHub names it. */
@@ -38,7 +55,7 @@ export class HttpError extends Error {
 		this.permission = permission;
 	}
 }
-/** GitHub, or the login to it, can't be used. */
+/** The server, or the login to it, can't be used. */
 export class Unavailable extends Error {}
 /** The time the caller gave is over. */
 export class TimeUp extends Error {}
@@ -48,6 +65,8 @@ const REFUSED = 60_000;
 
 interface Answer {
 	etag: string | null;
+	/** The hash of its text. */
+	print: string;
 	body: unknown;
 	next: string | null;
 	/** How long GitHub asks a poller to wait before it asks for this again, in ms. */
@@ -68,6 +87,7 @@ export class Api {
 	readonly #shared: Shared;
 	readonly #start: number;
 	readonly repo: string;
+	readonly forge: Forge;
 	/** When the caller's time is over. */
 	deadline = Number.POSITIVE_INFINITY;
 	/** Leave a share of the hourly limit to others. */
@@ -79,16 +99,22 @@ export class Api {
 	/** Counts the requests that cost some of the hourly limit: all but an unchanged answer (304). */
 	paid = 0;
 
-	constructor(repo: string, token: string, world: World) {
+	constructor(repo: string, token: string, world: World, forge: Forge = github(world.env)) {
 		this.repo = repo;
+		this.forge = forge;
 		this.#token = token;
 		this.#world = world;
-		this.#base = world.env.GITHUB_API_URL ?? "https://api.github.com";
+		this.#base = forge.api;
 		this.#start = world.now();
 		// An answer and a limit belong to the login they were given to.
 		const login = hash(`${this.#base} ${token}`);
 		this.#shared = new Shared(join(world.cache, `answers-${login}`), this.#start);
 		this.#limits = new Limits(new Shared(join(world.cache, `limits-${login}`), this.#start), world.now);
+	}
+
+	/** What to say of a failed job whose log can't be had; `url` is the job's page. */
+	noLog(_url: string): string {
+		return "GitHub kept no log and gave no reason";
 	}
 
 	/** Sleep, but not past the deadline. */
@@ -115,7 +141,8 @@ export class Api {
 		for (let placed = false; ; ) {
 			const limit = this.#limits.held(this.reserves);
 			if (limit === null) {
-				if (placed) return;
+				// Only GitHub limits what a login may ask in a minute.
+				if (placed || this.forge.name !== "GitHub") return;
 				const ms = this.#limits.place();
 				if (ms === 0) return;
 				await this.pause(ms);
@@ -160,10 +187,10 @@ export class Api {
 				}
 				const message = /"message":\s*"([^"]*)/.exec(text)?.[1] ?? "";
 				const limited = this.#limits.refused(response, message, asked);
-				if (limited === "stop") throw new Unavailable(`GitHub keeps refusing: ${message || "rate limited"}`);
+				if (limited === "stop") throw new Unavailable(`${this.forge.name} keeps refusing: ${message || "rate limited"}`);
 				if (limited === "wait") continue;
 				if (response.status === 401)
-					throw new Unavailable("GitHub refuses this login (401): run `gh auth login`, or set GH_TOKEN to a valid token");
+					throw new Unavailable(`${this.forge.name} refuses this login (401): ${this.forge.login}`);
 				if (response.status < 500)
 					throw new HttpError(what, response.status, message, response.headers.get("x-accepted-github-permissions"));
 				failure = `answered ${response.status}`;
@@ -172,7 +199,7 @@ export class Api {
 				const reason = error instanceof Error ? (error.cause ?? error) : error;
 				failure = reason instanceof Error ? reason.message : String(reason);
 			}
-			const reason = `GitHub can't be reached: ${what} ${failure}`;
+			const reason = `${this.forge.name} can't be reached: ${what} ${failure}`;
 			if (this.retryInterval === null) throw new Unavailable(reason);
 			if (reported) await this.pause(this.retryInterval);
 			else await this.#wait(reason, this.retryInterval);
@@ -181,7 +208,7 @@ export class Api {
 	}
 
 	#url(path: string) {
-		if (path.startsWith("https:")) return path;
+		if (/^https?:/.test(path)) return path;
 		return path.startsWith("/") ? this.#base + path : `${this.#base}/repos/${this.repo}/${path}`;
 	}
 
@@ -193,7 +220,7 @@ export class Api {
 		const text = this.#shared.read(hash(url));
 		if (text === null) return own;
 		const answer: Answer = { ...JSON.parse(text), at };
-		if (answer.etag !== own?.etag) this.changes++;
+		if (answer.print !== own?.print) this.changes++;
 		this.#answers.set(url, answer);
 		return answer;
 	}
@@ -215,7 +242,9 @@ export class Api {
 		});
 		const { headers, status } = asked.response;
 		const at = this.#world.now();
-		if (status === 304 && known) {
+		// Forgejo has no ETags, and answers in full what has not changed.
+		const print = hash(asked.text);
+		if (known && (status === 304 || known.print === print)) {
 			known.at = at;
 			this.#shared.confirm(hash(url), at);
 			return known;
@@ -223,6 +252,7 @@ export class Api {
 		this.changes++;
 		const answer = {
 			etag: headers.get("etag"),
+			print,
 			body: JSON.parse(asked.text) as unknown,
 			next: /<([^>]+)>;\s*rel="next"/.exec(headers.get("link") ?? "")?.[1] ?? null,
 			poll: Number(headers.get("x-poll-interval")) * 1000,
