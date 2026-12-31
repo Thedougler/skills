@@ -47,22 +47,23 @@ are off.
 ## pstack
 
 A set of skills for rigorous agent work in [oh-my-pi](https://omp.sh/) (omp), which refer to each other. They need omp,
-[Node.js](https://nodejs.org/) for `setup-pstack`, and [Bun](https://bun.sh/) for the scripts of `poteto-mode`. Install them all, run `/skill:setup-pstack` once to choose
+[Node.js](https://nodejs.org/) for `setup-pstack`, and [Bun](https://bun.sh/) for the scripts of `poteto-mode`. `statechart` runs on either, and installs its model checker with [mise](https://mise.jdx.dev/). Install them all, run `/skill:setup-pstack` once to choose
 models, and start a task with `/skill:poteto-mode`. `/skill:poteto-help` says which skill fits a question.
 
 | For | Skills |
 |---|---|
 | Starting a task | [poteto-mode](skills/poteto-mode/SKILL.md) picks the playbook for the work and follows it to a verified result. [poteto-help](skills/poteto-help/SKILL.md) explains the set, and [setup-pstack](skills/setup-pstack/SKILL.md) recommends a model for each role and agent. |
-| Understanding | [how](skills/how/SKILL.md), [why](skills/why/SKILL.md), [blast-radius](skills/blast-radius/SKILL.md), [recall](skills/recall/SKILL.md), [ketchup](skills/ketchup/SKILL.md), [in-your-own-words](skills/in-your-own-words/SKILL.md), [pstack-teach](skills/pstack-teach/SKILL.md), [bro](skills/bro/SKILL.md) |
-| Design | [architect](skills/architect/SKILL.md), [arena](skills/arena/SKILL.md), [swarm](skills/swarm/SKILL.md), [figure-it-out](skills/figure-it-out/SKILL.md), [sharpen](skills/sharpen/SKILL.md), [orchestrate-omp](skills/orchestrate-omp/SKILL.md) |
+| Understanding | [how](skills/how/SKILL.md), [why](skills/why/SKILL.md), [blast-radius](skills/blast-radius/SKILL.md), [recall](skills/recall/SKILL.md), [ketchup](skills/ketchup/SKILL.md), [ketchup-video](skills/ketchup-video/SKILL.md), [in-your-own-words](skills/in-your-own-words/SKILL.md), [pstack-teach](skills/pstack-teach/SKILL.md), [bro](skills/bro/SKILL.md) |
+| Design | [architect](skills/architect/SKILL.md), [arena](skills/arena/SKILL.md), [swarm](skills/swarm/SKILL.md), [figure-it-out](skills/figure-it-out/SKILL.md), [sharpen](skills/sharpen/SKILL.md), [reframe](skills/reframe/SKILL.md), [orchestrate-omp](skills/orchestrate-omp/SKILL.md) |
 | Building | [pstack-tdd](skills/pstack-tdd/SKILL.md), [typescript-best-practices](skills/typescript-best-practices/SKILL.md), [benchmark-checklist](skills/benchmark-checklist/SKILL.md), [show-me-your-work](skills/show-me-your-work/SKILL.md), [make-bot-ui](skills/make-bot-ui/SKILL.md) |
 | Review | [interrogate](skills/interrogate/SKILL.md), [no-comments](skills/no-comments/SKILL.md), [fable-deslop](skills/fable-deslop/SKILL.md) |
-| Proof | [create-verification-skill](skills/create-verification-skill/SKILL.md), [maintain-verification-skill](skills/maintain-verification-skill/SKILL.md), [create-formal-verification-skill](skills/create-formal-verification-skill/SKILL.md), [maintain-formal-verification-skill](skills/maintain-formal-verification-skill/SKILL.md) |
+| Proof | [create-verification-skill](skills/create-verification-skill/SKILL.md), [maintain-verification-skill](skills/maintain-verification-skill/SKILL.md), [create-formal-verification-skill](skills/create-formal-verification-skill/SKILL.md), [maintain-formal-verification-skill](skills/maintain-formal-verification-skill/SKILL.md), [statechart](skills/statechart/SKILL.md) |
 | Writing | [unslop](skills/unslop/SKILL.md), [technical-writing](skills/technical-writing/SKILL.md) |
-| Improving your agents | [automate-me](skills/automate-me/SKILL.md), [correct](skills/correct/SKILL.md), [reflect](skills/reflect/SKILL.md) |
+| Improving your agents | [automate-me](skills/automate-me/SKILL.md), [correct](skills/correct/SKILL.md), [reflect](skills/reflect/SKILL.md), [no-prose](skills/no-prose/SKILL.md) |
 | Principles | 24 skills named `principle-*`, one rule each. The playbooks of `poteto-mode` refer to them. |
 
 The set is adapted from [`dsebban/skills`](https://github.com/dsebban/skills) by Daniel Sebban, which adapts
-[pstack](https://github.com/cursor/plugins/tree/main/pstack) by Lauren Tan. `orchestrate-omp` started as
+[pstack](https://github.com/cursor/plugins/tree/main/pstack) by Lauren Tan. It is up to date with pstack 0.15.51, commit
+[`aa9d1df`](https://github.com/cursor/plugins/tree/aa9d1df/pstack). `orchestrate-omp` started as
 [`orchestrate`](https://github.com/provencher/codex-skills/tree/main/orchestrate) by Eric Provencher. All of it is under
 the MIT license, and each skill's folder has the notice in `LICENSE`.

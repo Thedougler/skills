@@ -18,7 +18,7 @@ Every candidate gets the same prompt, so the prompt is the contract.
    - For an artifact that fits in a result (a design, a type sketch, a plan, prose), the default seats are `reviewer` and `security-reviewer`, which `/skill:setup-pstack` (`skill://setup-pstack`) puts on models of different families. `task` is a third seat. The first two don't edit files, so each returns its whole artifact and rationale as its result.
    - For an artifact that has to be built or run in files, every seat is `task`. Those runners share one model, so the arena gives independent attempts, not independent models.
 
-   A caller such as the **architect** skill (`skill://architect`) may name its own seats. Claim that two runners ran on different models only from the `model` that omp reports with each result, never from the agent names. When the seats resolve to one family, say that there is no independent second opinion. Spawn more runners when the arena covers multiple design directions. Use the same agent N times, each item with its own name, when the work is generation-bound rather than judgment-sensitive.
+   A caller may name its own seats. If a seat fails to start, replace it with another agent or drop it, keep at least two runners, and say so. Claim that two runners ran on different models only from the `model` that omp reports with each result, never from the agent names. Spawn more for multiple design directions, and repeat one agent, each item with its own name, when the work is generation-bound, not judgment-sensitive.
 4. Give each candidate its own output location, per the **separate-before-serializing-shared-state** principle skill (`skill://principle-separate-before-serializing-shared-state`). Use a git worktree you create with `git worktree add` where possible, otherwise `/tmp/arena-<slug>/candidate-<n>/`. Where the schema has `isolated` (`task.isolation.enabled`), you may set it on a `task` runner instead, and the brief still names the output path to read back. For a runner that returns its artifact, save the result unchanged to its location yourself.
 
 N runners plus the judge must fit within `task.maxConcurrency` (32 by default) so the runners start together.
@@ -51,11 +51,11 @@ If a runner is heading the wrong way, correct it with `write agent://<id>`. If a
 
 ## Phase C: Cross-judge
 
-After all Phase B candidates complete, spawn one `reviewer` item as a read-only judge. It is a separate session from every runner. Prefer a judge on a different model than yours: use `security-reviewer` when `reviewer` resolves to your model and judging needs no `bash`. Verify that against the `model` its result reports before you say it, and say so when the judge shares its model with a runner. The judge sees the rubric and the candidates by path label, scores each criterion, and recommends a base with rationale. It runs in parallel with your reading in Phase D. Freeze the candidates first. Don't spawn it while candidates are still writing, and don't edit a candidate while it judges.
+After all Phase B candidates complete, spawn one read-only judge in a new session. The judge is never from your own vendor. `/skill:setup-pstack --show` prints the model behind each agent. Use `reviewer`, or `security-reviewer` when `reviewer` runs on your vendor's model and judging needs no `bash`. If you do not know your own model, use `reviewer` and say that the vendor check did not run. If neither agent is from another vendor, skip the judge and say so. While you read in Phase D, the judge scores each candidate, by path label, on each rubric criterion and recommends a base. Don't edit a candidate while it judges.
 
 ## Phase D: Pick a base
 
-Read every candidate end to end before picking. Score each against the rubric criterion by criterion, not on holistic feel, and compare with the cross-judge. Agreement on the base confirms the pick. Disagreement means one of you is biased or the rubric was ambiguous. Read both rationales before deciding.
+Read every candidate end to end before picking. Score each against the rubric criterion by criterion, not on holistic feel, and compare with the cross-judge when Phase C ran one. Agreement on the base confirms the pick. Disagreement means one of you is biased or the rubric was ambiguous. Read both rationales before deciding.
 
 Pick the base a future maintainer can extend most easily without breaking invariants. When two feel tied, prefer the cleaner boundary or smaller API, per the Laziness Protocol.
 
@@ -71,4 +71,4 @@ Verify the synthesized artifact like any other output, per the **prove-it-works*
 
 ## Outputs
 
-One synthesized artifact, with a short synthesis note alongside naming the base and why, the cross-judge's verdict, each graft with its source candidate, what was rejected and why, any convergence or dropouts, and the verification result. When the arena's value rests on model diversity, the note also records each runner's and the judge's model as its result reports it, or says the model was not reported.
+One synthesized artifact, with a short synthesis note alongside naming the base and why, the cross-judge's verdict or that Phase C skipped the judge, each graft with its source candidate, what was rejected and why, any convergence or dropouts, and the verification result. When the arena's value rests on model diversity, the note also records each runner's and the judge's model as its result reports it, or says the model was not reported.

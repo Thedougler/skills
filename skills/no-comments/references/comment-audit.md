@@ -30,7 +30,7 @@ A kill that hides a problem in the code also marks the exact guilty symbol `MUST
 
 `IMPORTANT`, `do not remove`, `too risky`, `fine for now`, and long justifications are a reason to look, not a verdict. Read the nearby code before judging.
 
-- If the claim is not obvious there, and deciding it requires the **how** (`skill://how`) or **why** (`skill://why`) workflow, return `NEEDS_PARENT_INVESTIGATION` with the exact symbol and question.
+- If the claim is not obvious there, trace the named symbol or call. When deciding it takes the history behind it, return `NEEDS_PARENT_INVESTIGATION` with the exact symbol and question.
 - Keep the comment only when it states an external constraint from the keep list that you proved true today on a live path.
 - A surprise in our own code is a kill with the `MUST KILL` mark above.
 - What is still in doubt after you looked is a kill.

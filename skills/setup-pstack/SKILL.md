@@ -25,25 +25,24 @@ It prints every role and agent with its model. `unset` means that omp's own defa
 
 ### 2. Ask for a budget
 
-Use the `ask` tool with these four options, and say which one is current when the efforts already match it:
+Use the `ask` tool with these three options, and say which one is current when the efforts already match it:
 
-- `unlimited`: max reasoning
 - `large`: xhigh reasoning
 - `medium`: high reasoning
 - `small`: medium reasoning
 
 The budget sets the effort for each tier of roles:
 
-| tier | roles | unlimited | large | medium | small |
-|---|---|---|---|---|---|
-| strong | `slow`, `plan`, `advisor` | max | xhigh | high | medium |
-| mid | `task`, `designer`, `vision` | xhigh | high | medium | low |
-| small | `smol` | high | high | medium | low |
-| pinned | `tiny`, `commit` | low | low | low | low |
+| tier | roles | large | medium | small |
+|---|---|---|---|---|
+| strong | `slow`, `plan`, `advisor`, `task` | xhigh | high | medium |
+| mid | `designer`, `vision` | high | medium | low |
+| small | `smol` | high | medium | low |
+| pinned | `tiny`, `commit` | low | low | low |
 
-A model that lacks the effort gets the nearest one below it, and the preview says so.
+No role runs above xhigh, and the script refuses a choice above it. A model that lacks the effort gets the nearest one below it, and the preview says so.
 
-By default, omp also caps a subagent at the effort of the session that starts it (`task.capEffortAtParent`). Tell the user when their session runs lower than the budget they picked.
+By default, omp also caps a subagent at the effort of the session that starts it (`task.capEffortAtParent`). Tell the user when their session runs lower than the budget they picked. Where `task.enableEffort` is on, a task item can ask for `hi`, which is the highest effort of its model up to `task.maxEffort`. When that setting is above xhigh, offer `omp config set task.maxEffort xhigh`.
 
 ### 3. Preview the recommendation
 
@@ -77,7 +76,7 @@ Say where it was written, as the script prints it. That is the **active profile'
 
 ### 6. Check the second opinion
 
-`reviewer` and `security-reviewer` are the two seats of a review panel in `skill://interrogate`, `skill://arena` and `skill://reflect`. They need models of different families, or the panel only reviews itself. When the notes say that there is **no independent second opinion**, tell the user what is lost, and offer what restores it:
+`reviewer` and `security-reviewer` are the two seats of a review panel in `skill://interrogate` and `skill://arena`. They need models of different families, or the panel only reviews itself. When the notes say that there is **no independent second opinion**, tell the user what is lost, and offer what restores it:
 
 - `enabledModels` admits one family: admit a second, and run the script again.
 - The user kept or picked models of one family: name one of another with `--agent security-reviewer=<provider>/<model>`.
@@ -99,10 +98,10 @@ Look for a formal verification skill in the project, which runs a verifier such 
 | Reviews, comment audits, judging, synthesis | `reviewer` | `@advisor` |
 | Security review, and the second opinion beside `reviewer` | `security-reviewer` | a strong model of another family |
 | Mechanical edits | `sonic` | `@tiny` |
-| The hardest tasks, plan mode, screenshots, commit messages | none: omp itself | `slow`, `plan`, `vision`, `commit` |
+| Deep reasoning in the root session, plan mode, screenshots, commit messages | none: omp itself | `slow`, `plan`, `vision`, `commit` |
 
 **`judge` belongs to omp.** It is the decision model behind `find`, eval's `judge()` and judged rules. With a chat model in that role, the settings `find.enabled: auto` and `ttsr.judge: auto` turn those off. The script never sets it, and refuses `--role judge=...`.
 
-To run implementers on the strongest model, use `--agent task=@slow`.
+A model line above the strong tier is an exception, so the script never recommends one. When the user names it for a task, or two runs of the same brief failed their check, set it with `--agent task=<provider>/<model>`, and set the recommendation again after the task.
 
 The script knows the current model lines by name (`TIERS` in `apply-models.mjs`). When a vendor starts a new line, the recommendation misses it: pick that model with `--role`. With no model that it knows, the script recommends none, and the notes say so.

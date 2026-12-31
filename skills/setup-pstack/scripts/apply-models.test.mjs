@@ -194,17 +194,38 @@ describe("apply-models", () => {
 		const own = ["minimal", ...LEVELS, "persistent"];
 		const chosen = {
 			slow: "auto", plan: "off", advisor: "inherit",
-			task: own[0], designer: own[1], vision: own[2], smol: own[3], tiny: own[4], commit: own[5],
+			task: own[0], designer: own[1], vision: own[2], smol: own[3], tiny: own[4],
 		};
 		const flags = Object.entries(chosen).flatMap(([role, suffix]) => ["--role", `${role}=acme/claude-opus-5-5:${suffix}`]);
-		const r = run(["--budget", "large", ...flags, "--agent", `sonic=acme/claude-opus-5-5:${own[6]}`], {
+		const r = run(["--budget", "large", ...flags, "--agent", "sonic=acme/claude-opus-5-5:low"], {
 			catalog: [model("acme", "claude-opus-5-5", own)],
 		});
 		assert.equal(r.status, 0, r.stderr);
 		for (const [role, suffix] of Object.entries(chosen)) {
 			assert.equal(r.written("modelRoles")[role], `acme/claude-opus-5-5:${suffix}`);
 		}
-		assert.equal(r.written("task.agentModelOverrides").sonic, "acme/claude-opus-5-5:persistent");
+		assert.equal(r.written("task.agentModelOverrides").sonic, "acme/claude-opus-5-5:low");
+	});
+
+	test("nothing runs above xhigh: neither a budget nor a chosen effort goes past it", () => {
+		const catalog = [model("acme", "claude-opus-5-5", [...LEVELS, "persistent"]), model("beta", "gemini-3-pro")];
+		for (const args of [
+			["--budget", "unlimited"],
+			["--budget", "large", "--role", "slow=acme/claude-opus-5-5:max"],
+			["--budget", "large", "--agent", "task=acme/claude-opus-5-5:persistent"],
+		]) {
+			const r = run(args, { catalog });
+			assert.notEqual(r.status, 0, args.join(" "));
+			assert.equal(r.calls.length, 0, args.join(" "));
+		}
+	});
+
+	test("code runs on the strong model, one effort step lower for each smaller budget", () => {
+		for (const [budget, effort] of Object.entries({ large: "xhigh", medium: "high", small: "medium" })) {
+			const r = run(["--budget", budget]);
+			assert.equal(r.status, 0, r.stderr);
+			assert.equal(r.written("modelRoles").task, `acme/claude-opus-5-5:${effort}`, budget);
+		}
 	});
 
 	test("a custom role in modelRoles is a valid --agent target, and an undefined one is rejected", () => {
@@ -275,7 +296,7 @@ describe("apply-models", () => {
 				model("acme", "claude-sonnet-5-6"),
 				model("acme", "claude-haiku-5-5"),
 			],
-			expect: { slow: "claude-opus-5-6", task: "claude-sonnet-5-6", smol: "claude-haiku-5-5" },
+			expect: { slow: "claude-opus-5-6", designer: "claude-sonnet-5-6", smol: "claude-haiku-5-5" },
 		},
 		{
 			vendor: "GPT",
@@ -286,7 +307,7 @@ describe("apply-models", () => {
 				model("acme", "gpt-6-luna"),
 				model("acme", "gpt-6-luna-decisions"),
 			],
-			expect: { slow: "gpt-6.2-sol", task: "gpt-6.1-terra", smol: "gpt-6-luna" },
+			expect: { slow: "gpt-6.2-sol", designer: "gpt-6.1-terra", smol: "gpt-6-luna" },
 		},
 		{
 			vendor: "Gemini",
@@ -297,7 +318,7 @@ describe("apply-models", () => {
 				model("acme", "gemini-helium"),
 				model("acme", "gemini-3.1-pro-preview"),
 			],
-			expect: { slow: "gemini-4-carbon", task: "gemini-4-neon", smol: "gemini-helium" },
+			expect: { slow: "gemini-4-carbon", designer: "gemini-4-neon", smol: "gemini-helium" },
 		},
 	];
 

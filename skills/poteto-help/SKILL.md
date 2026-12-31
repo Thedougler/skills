@@ -47,7 +47,7 @@ If cost is the worry, say where the tokens go and how to spend fewer. pstack spe
 
 ## Start a task with `/skill:poteto-mode`
 
-`/skill:poteto-mode` matches the task to a playbook, copies the playbook's steps into the todo list, and runs the other skills as the steps need them. A step it skips stays in the list as `skip: <reason>`. A good prompt states the goal and how to tell it's done. It doesn't list skills, because a hand-written sequence tends to drop or reorder steps the playbook would keep. Read `skill://poteto-help/references/prompting.md` before you help word one.
+`/skill:poteto-mode` matches the task to a playbook, copies the playbook's steps into the todo list, and runs the other skills as the steps need them. A good prompt states the goal and how to tell it's done. It doesn't list skills, because a hand-written sequence tends to drop or reorder steps the playbook would keep. Read `skill://poteto-help/references/prompting.md` before you help word one.
 
 Typing `/skill:poteto-mode` attaches the skill to that message. It fades as the chat moves on, so start each new task with `/skill:poteto-mode`. Follow-ups such as "continue" work while the task is still in context. Mid-chat, "new task" makes the mode match a fresh playbook.
 
@@ -61,17 +61,19 @@ The default answer is `/skill:poteto-mode`, which runs most of the others when i
 |---|---|
 | Do any non-trivial task with rigor | `/skill:poteto-mode` (`skill://poteto-mode`) |
 | Check that the agent understood their goal and the problem before it starts | `/skill:in-your-own-words` (`skill://in-your-own-words`) |
-| Aim a task higher before starting: more expert, more outcome-focused, not overspecified | `/skill:sharpen` (`skill://sharpen`) |
+| Get a prompt rewritten deeper, not bigger, before sending it: what a top professional would add, their raw material and methods, and an outside check. It returns the prompt and doesn't do the task | `/skill:sharpen` (`skill://sharpen`) |
+| Learn the expert words for what they're building, including words borrowed from neighboring fields, with every cited source checked, and get their description rewritten with them | `/skill:reframe` (`skill://reframe`) |
 | Know how code works now, or where new code should live | `/skill:how` (`skill://how`) |
 | Know why code is shaped this way, or where a number came from | `/skill:why` (`skill://why`) |
 | Understand a change or subsystem, explained plainly | `/skill:pstack-teach` (`skill://pstack-teach`) |
 | Catch up on their own recent work on a topic | `/skill:recall` (`skill://recall`) |
 | Catch up on what changed in this chat since their last message, in plain words and small visuals, with every item waiting on them listed and decidable from the reply alone | `/skill:ketchup` (`skill://ketchup`) |
+| Catch up like `/skill:ketchup`, in a short subtitled video of slides, with the waiting calls as text under it | `/skill:ketchup-video` (`skill://ketchup-video`) |
 | Know what a small diff could break outside itself | `/skill:blast-radius` (`skill://blast-radius`) |
 | Settle types and module shape before code that crosses a function boundary | `/skill:architect` (`skill://architect`) |
 | Get several attempts at one brief, merged into the best one | `/skill:arena` (`skill://arena`) |
 | Run parallel checks over slices, or race workers, as parallel subagents | `/skill:swarm` (`skill://swarm`) |
-| Have different models review a diff and try to break it | `/skill:interrogate` (`skill://interrogate`) |
+| Have different models try to break a diff or a design, and keep only the findings that a run proves | `/skill:interrogate` (`skill://interrogate`) |
 | Shrink an oversized patch to its smallest root-cause edit, reviewed by every configured Oracle lane | `/skill:fable-deslop` (`skill://fable-deslop`) |
 | Fix a bug test-first when a cheap local test exists | `/skill:pstack-tdd` (`skill://pstack-tdd`) |
 | Apply TypeScript rules to `.ts` or `.tsx` work | `/skill:typescript-best-practices` (`skill://typescript-best-practices`) |
@@ -83,6 +85,7 @@ The default answer is `/skill:poteto-mode`, which runs most of the others when i
 | Bring a verification skill and its feature map back in line with the app | `/skill:maintain-verification-skill` (`skill://maintain-verification-skill`) |
 | Formally verify a race, invariant, or other property that tests rarely reach | `/skill:create-formal-verification-skill` (`skill://create-formal-verification-skill`) |
 | Bring a formal verification back in line after the code it covers changed, and learn whether a failure is drift or a bug | `/skill:maintain-formal-verification-skill` (`skill://maintain-formal-verification-skill`) |
+| Show a TLA+ model or a Lean 4 proof as Mermaid charts, with the shortest path to each rule break or unproven gap | `/skill:statechart` (`skill://statechart`) |
 | Vet a performance number before reporting or acting on it | `/skill:benchmark-checklist` (`skill://benchmark-checklist`) |
 | Run a large or cross-cutting change, or one to review after stepping away | `/skill:figure-it-out` (`skill://figure-it-out`) |
 | Keep a decision log during a run, and review it afterward | `/skill:show-me-your-work` (`skill://show-me-your-work`) |
@@ -90,6 +93,7 @@ The default answer is `/skill:poteto-mode`, which runs most of the others when i
 | Turn their own working habits into a personal mode skill | `/skill:automate-me` (`skill://automate-me`) |
 | Turn what a finished task taught into skill edits | `/skill:reflect` (`skill://reflect`) |
 | Stop agents from repeating the same mistakes in this repo | `/skill:correct` (`skill://correct`) |
+| Audit agent-facing prose, replace enforceable rules with code and checks, and prune the rest by blinded ablation | `/skill:no-prose` (`skill://no-prose`) |
 | Build a page whose buttons hand a click to an agent through a local server | `/skill:make-bot-ui` (`skill://make-bot-ui`) |
 | Coordinate parallel scouts, scoped workers, and specialist reviews on omp | `/skill:orchestrate-omp` (`skill://orchestrate-omp`) |
 | Find their way around pstack | `/skill:poteto-help` |
@@ -102,11 +106,11 @@ Close calls:
 
 - `/skill:how` explains what the code does. `/skill:why` explains the reasons. `/skill:pstack-teach` runs one or both and explains the result plainly.
 - `/skill:arena` gives every worker the same brief and merges the best parts. `/skill:swarm` splits work into slices or a race and returns one report.
-- `/skill:architect` implements right after it settles the design. Add "with checkpoint" to review the design before it writes code.
 - `/skill:interrogate` reviews the diff. `/skill:blast-radius` looks for breakage outside the diff and proves the one fact that makes the change safe.
 - `/skill:recall` rebuilds context across recent sessions. `/skill:ketchup` covers only this chat since the user's last message. Resuming one specific session or branch is the Session pickup playbook.
-- `/skill:figure-it-out` designs one rigorous run. The Orchestrate playbook runs a program that spans days and many PRs. The Autonomous run playbook drives one task to a finish condition.
-- `/skill:orchestrate-omp` runs one coordinated batch of subagents. The Orchestrate playbook is the multi-day program.
+- `/skill:figure-it-out` designs one rigorous run. The Autonomous run playbook drives one task to a finish condition.
+- `/skill:orchestrate-omp` runs one coordinated batch of subagents.
+- `/skill:correct` starts from recurring agent mistakes and encodes fixes. `/skill:no-prose` audits existing docs, rules, and skills top-down and deletes prose that fails blinded ablation.
 
 Not in pstack:
 
@@ -114,7 +118,7 @@ Not in pstack:
 - `/skill:fable-deslop` covers a code diff only when `rpce-cli` is configured. `/skill:unslop` covers prose.
 - `/loop` is an omp command. Give it `--while` or `--until` with a command that can pass or fail.
 - pstack has no command that creates a skill. The authoring-a-skill playbook (`skill://poteto-mode/playbooks/authoring-a-skill.md`) and `omp://skills.md` cover it.
-- pstack has no `/orchestrate` skill. Orchestrate is a `/skill:poteto-mode` playbook.
+- pstack has no `/orchestrate` skill. If the slash menu shows `/orchestrate`, something else provides it.
 
 ## Playbooks and principles
 
@@ -124,10 +128,10 @@ Playbooks are step lists inside `/skill:poteto-mode`, not skills, so they have n
 - "land the stack" runs Shipping.
 - "take over this branch" runs Session pickup.
 - "pause safely" runs Pause safely.
-- "full autopilot on this queue" runs Autopilot-full. "stack them, don't ship" runs Autopilot-stack.
+- "full autopilot on this queue" runs Autopilot-full. "autopilot, don't merge" runs Autopilot-stack.
 - "run the eval playbook" runs Eval.
 
-Without `/skill:poteto-mode`, a phrase such as "babysit this pr" can match a different installed skill for the same job instead. The Playbooks section of `skill://poteto-mode` lists every playbook and when it applies.
+Without `/skill:poteto-mode`, a phrase such as "babysit this pr" can match a different installed skill for the same job instead. The Playbooks section of `skill://poteto-mode` lists every playbook.
 
 pstack has no planning skill. omp's plan mode (`/plan`) works alongside it. For work that spans phases or stacked PRs, asking `/skill:poteto-mode` for a plan runs the Multi-phase plan playbook (`skill://poteto-mode/playbooks/multi-phase-plan.md`), which writes the plan and doesn't implement it. For a design question, the Prototype playbook or `/skill:architect` settles it in code first.
 

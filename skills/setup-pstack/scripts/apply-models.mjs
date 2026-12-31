@@ -9,7 +9,7 @@
 //   apply-models.mjs --show
 //   apply-models.mjs --budget large --dry-run
 //   apply-models.mjs --budget large [--keep-role slow] [--keep-agent scout]
-//                    [--role slow=<provider>/<model>:max] [--agent sonic=@smol]
+//                    [--role slow=<provider>/<model>:high] [--agent sonic=@smol]
 //
 // `omp config set` replaces a whole record, so each write is the current record with pstack's entries changed. A record
 // that already is as it should be isn't written.
@@ -19,17 +19,18 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
+// The effort of each tier. Nothing runs above xhigh.
 const BUDGETS = {
-	unlimited: { strong: "max", mid: "xhigh", small: "high" },
 	large: { strong: "xhigh", mid: "high", small: "high" },
 	medium: { strong: "high", mid: "medium", small: "medium" },
 	small: { strong: "medium", mid: "low", small: "low" },
 };
 
-// Efforts that a model lists as its own, strongest first. Step down when a model lacks the target.
-const LADDER = ["max", "xhigh", "high", "medium", "low", "minimal"];
-// What else a chat selector can end in: omp://settings.md, "Models". Only `persistent` depends on the model.
-const SUFFIXES = new Set([...LADDER, "persistent", "off", "auto", "inherit"]);
+// The efforts that pstack uses, strongest first. Step down when a model lacks the target.
+const LADDER = ["xhigh", "high", "medium", "low", "minimal"];
+const ABOVE_CAP = new Set(["max", "persistent"]);
+// What a chat selector can end in: omp://settings.md, "Models".
+const SUFFIXES = new Set([...LADDER, ...ABOVE_CAP, "off", "auto", "inherit"]);
 const ANY_MODEL = new Set(["off", "auto", "inherit"]);
 
 const KEYS = { role: "modelRoles", agent: "task.agentModelOverrides" };
@@ -37,10 +38,10 @@ const KEYS = { role: "modelRoles", agent: "task.agentModelOverrides" };
 // The roles that pstack sets, their tier, and what runs on them. `judge` isn't one: omp's decision model answers `find`,
 // eval's `judge()` and judged rules, and a chat model there turns the automatic ones off.
 const ROLES = {
-	slow: { tier: "strong", use: "the hardest tasks, in the root session" },
+	slow: { tier: "strong", use: "deep reasoning in the root session" },
 	plan: { tier: "strong", use: "plan mode" },
 	advisor: { tier: "strong", use: "reviews, judging and synthesis" },
-	task: { tier: "mid", use: "planning, design and implementation in subagents" },
+	task: { tier: "strong", use: "planning, design and implementation in subagents" },
 	designer: { tier: "mid", use: "UI and visual work" },
 	vision: { tier: "mid", use: "reading screenshots and design comps", images: true },
 	smol: { tier: "small", use: "code exploration and research" },
@@ -71,7 +72,7 @@ const RETIRED = ["librarian", "poteto-agent", "comment-sicko", "seance"];
 
 // The model lines for each tier, best first, matched against the model's name without its vendor prefix. The patterns
 // are anchored, so a variant such as `-pro`, `-decisions` or `:batch` isn't taken for the model itself. When a new line
-// appears in `omp models`, add it here.
+// appears in `omp models`, add it here. A line above the strong tier stays out, because it runs only when the user asks.
 const TIERS = {
 	strong: [
 		/^claude-opus-[\d.-]+$/,
@@ -239,6 +240,7 @@ function checkChoice(flag, value, target, models, roles) {
 	}
 	const model = models.get(base);
 	if (!model) throw new Error(`${flag}: ${base} is not in the usable catalog`);
+	if (ABOVE_CAP.has(effort)) throw new Error(`${flag}: nothing in pstack runs above ${LADDER[0]}`);
 	if (effort && !ANY_MODEL.has(effort) && !model.efforts.includes(effort)) {
 		throw new Error(`${flag}: ${model.id} does not support ${effort}`);
 	}

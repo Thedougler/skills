@@ -76,7 +76,7 @@ Correct the log, not the story. The audit never edits or removes a row, even an 
 
 ## Cross-model review of the trail
 
-Before handing back, spawn a `reviewer` subagent on a different model family from the one that did the work. Model routing is configuration, so check that the `reviewer` agent resolves to another family (`/skill:setup-pstack` writes that mapping), and say in the Attention section when it does not. Self-review is not a substitute. The subagent reads the audit trail and the run's transcript (give it both paths, `session://<id>` or `history://<id>` for the transcript), then flags what the user should pay attention to. Not a redo of the work, a scan for what's suboptimal or risky. Brief it per the Delegation section of the **poteto-mode** skill (`skill://poteto-mode`).
+Before handing back, spawn a `reviewer` subagent on another vendor's model than the one that did the work. Model routing is configuration, so check that the `reviewer` agent resolves to another vendor (`/skill:setup-pstack` writes that mapping), and say in the Attention section when it does not. Self-review is not a substitute. The subagent reads the audit trail and the run's transcript (give it both paths, `session://<id>` or `history://<id>` for the transcript), then flags what the user should pay attention to. Not a redo of the work, a scan for what's suboptimal or risky. Brief it per the Delegation section of the **poteto-mode** skill (`skill://poteto-mode`).
 
 - Decisions logged with weak or absent evidence.
 - Verification steps skipped or claimed without proof in the transcript.
