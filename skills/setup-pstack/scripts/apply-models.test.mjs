@@ -9,13 +9,17 @@ import { fileURLToPath } from "node:url";
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), "apply-models.mjs");
 
 // A stub `omp` answering the four commands the script uses, in sh because each case calls it several times.
-// $STUB_DIR has models.json, get-<key>.json for each set key, and calls, which gets a line for each write.
+// $STUB_DIR has models.json, list.json (the user's layer for `config list`), get-<key>.json for each set key (the user's
+// and the project's layers merged), and calls, which gets a line for each write.
 const STUB = `#!/bin/sh
 case "$1 $2" in
 "models --json") cat "$STUB_DIR/models.json" ;;
 "config get")
 	if [ "$STUB_FAIL_GET" = "$3" ]; then echo boom >&2; exit 3; fi
 	if [ -f "$STUB_DIR/get-$3.json" ]; then cat "$STUB_DIR/get-$3.json"; fi ;;
+"config list")
+	case "$STUB_FAIL_GET" in modelRoles|task.agentModelOverrides) echo boom >&2; exit 3 ;; esac
+	cat "$STUB_DIR/list.json" ;;
 "config set") printf '{"key":"%s","value":%s}\\n' "$3" "$4" >>"$STUB_DIR/calls" ;;
 "config path") echo "$STUB_DIR" ;;
 *) echo "stub omp: unsupported $*" >&2; exit 2 ;;
@@ -50,7 +54,7 @@ before(() => {
 after(() => rmSync(root, { recursive: true, force: true }));
 
 // Runs the script against a fresh stub state and returns what it did.
-function run(args, { catalog = TWO_FAMILIES, config = {}, failGet = null, agentFiles = [] } = {}) {
+function run(args, { catalog = TWO_FAMILIES, config = {}, project = {}, failGet = null, agentFiles = [] } = {}) {
 	const dir = join(root, `case-${n++}`);
 	const bin = join(dir, "bin");
 	const state = join(dir, "state");
@@ -58,9 +62,15 @@ function run(args, { catalog = TWO_FAMILIES, config = {}, failGet = null, agentF
 	writeFileSync(join(bin, "omp"), STUB);
 	chmodSync(join(bin, "omp"), 0o755);
 	writeFileSync(join(state, "models.json"), JSON.stringify({ models: catalog }));
-	for (const [key, value] of Object.entries(config)) {
+	const isRecord = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+	for (const key of new Set([...Object.keys(config), ...Object.keys(project)])) {
+		const value = isRecord(config[key]) && isRecord(project[key]) ? { ...config[key], ...project[key] } : (project[key] ?? config[key]);
 		writeFileSync(join(state, `get-${key}.json`), JSON.stringify({ key, value }));
 	}
+	writeFileSync(
+		join(state, "list.json"),
+		JSON.stringify(Object.fromEntries(Object.entries(config).map(([key, value]) => [key, { value }]))),
+	);
 	for (const name of agentFiles) {
 		mkdirSync(join(state, "agents"), { recursive: true });
 		writeFileSync(join(state, "agents", `${name}.md`), `---\nname: ${name}\n---\n`);
@@ -93,6 +103,18 @@ describe("apply-models", () => {
 		assert.equal(roles.default, "acme/claude-opus-5-5");
 		assert.equal(roles.custom, "beta/gemini-3-pro");
 		assert.ok(roles.advisor, "pstack roles are still filled");
+	});
+
+	test("only the user's own layer is written: the project's roles are read but not copied into it", () => {
+		const r = run(["--budget", "large"], {
+			config: { modelRoles: { default: "acme/claude-opus-5-5" } },
+			project: { modelRoles: { projonly: "beta/gemini-3-pro", slow: "beta/gemini-3-pro" } },
+		});
+		assert.equal(r.status, 0, r.stderr);
+		const roles = r.written("modelRoles");
+		assert.equal(roles.projonly, undefined);
+		assert.equal(roles.slow, "acme/claude-opus-5-5:xhigh");
+		assert.match(r.stdout, /^.*\bslow\b.*\bproject\b.*$/m);
 	});
 
 	const RECOMMEND_CONFIG = {
@@ -198,6 +220,19 @@ describe("apply-models", () => {
 		assert.match(bad.stderr, /@nowhere/);
 	});
 
+	test("a role that cannot run an agent is refused, and nothing is written", () => {
+		const cases = [
+			{ args: ["--agent", "reviewer=@web"], config: { modelRoles: { web: "web/parallel" } }, stderr: /@web/ },
+			{ args: ["--role", "advisor=@advisor"], config: {}, stderr: /advisor/ },
+		];
+		for (const { args, config, stderr } of cases) {
+			const r = run(["--budget", "large", ...args], { config });
+			assert.notEqual(r.status, 0, args.join(" "));
+			assert.equal(r.calls.length, 0, args.join(" "));
+			assert.match(r.stderr, stderr, args.join(" "));
+		}
+	});
+
 	test("security-reviewer gets a second-opinion model from another family than reviewer", () => {
 		for (const config of [{}, { "task.agentModelOverrides": { "security-reviewer": "@judge" } }]) {
 			const r = run(["--budget", "large"], { config });
@@ -211,6 +246,24 @@ describe("apply-models", () => {
 		const r = run(["--budget", "large"], { catalog: ONE_FAMILY });
 		assert.equal(r.status, 0, r.stderr);
 		assert.match(r.stdout, /no independent second opinion/);
+	});
+
+	test("a second opinion is a model from a known strong line, or none", () => {
+		const catalog = [...ONE_FAMILY, model("apple", "on-device", [])];
+		const r = run(["--budget", "large"], { catalog });
+		assert.equal(r.status, 0, r.stderr);
+		assert.match(r.stdout, /no independent second opinion/);
+		assert.doesNotMatch(String(r.written("task.agentModelOverrides")?.["security-reviewer"]), /^apple\//);
+	});
+
+	test("a working second opinion is kept when the reviewer is given in another form omp accepts", () => {
+		for (const reviewer of ["claude-opus-5-5:high", "gone/x,acme/claude-opus-5-5"]) {
+			const config = { "task.agentModelOverrides": { reviewer, "security-reviewer": "beta/gemini-3-pro:xhigh" } };
+			const r = run(["--budget", "large", "--keep-agent", "reviewer"], { config });
+			assert.equal(r.status, 0, `${reviewer}: ${r.stderr}`);
+			assert.equal(r.written("task.agentModelOverrides")["security-reviewer"], "beta/gemini-3-pro:xhigh", reviewer);
+			assert.doesNotMatch(r.stdout, /no independent second opinion/, reviewer);
+		}
 	});
 
 	const RECOMMEND_CASES = [
@@ -267,6 +320,14 @@ describe("apply-models", () => {
 		assert.equal(r.written("modelRoles").slow.split(":")[0], "acme/claude-opus-5-6");
 	});
 
+	test("a tier is searched at every provider before a weaker tier is taken", () => {
+		const catalog = [model("hub", "anthropic/claude-opus-5-6"), model("google", "gemini-3-flash")];
+		const r = run(["--budget", "large"], { catalog });
+		assert.equal(r.status, 0, r.stderr);
+		assert.equal(r.written("modelRoles").slow, "hub/anthropic/claude-opus-5-6:xhigh");
+		assert.equal(r.written("modelRoles").smol, "google/gemini-3-flash:high");
+	});
+
 	test("after a large run on an empty config, task.agentModelOverrides holds exactly omp's five bundled agents", () => {
 		const r = run(["--budget", "large"]);
 		assert.equal(r.status, 0, r.stderr);
@@ -296,6 +357,15 @@ describe("apply-models", () => {
 		assert.equal(r.written("task.agentModelOverrides").librarian, "@smol");
 	});
 
+	test("enabledModels takes the globs and bare ids that omp takes, not only full selectors", () => {
+		for (const globs of [["acme/claude-opus-5-5:high", "beta/*"], ["claude-opus-5-5", "gemini-3-pro"], ["opus", "gemini"]]) {
+			const r = run(["--budget", "large", "--dry-run"], { config: { enabledModels: globs } });
+			assert.equal(r.status, 0, `${globs}: ${r.stderr}`);
+			assert.match(r.stdout, /^- role slow: unset -> acme\/claude-opus-5-5:xhigh/m, String(globs));
+			assert.doesNotMatch(r.stdout, /claude-sonnet/, String(globs));
+		}
+	});
+
 	test("an unavailable explicit model is rejected, not substituted", () => {
 		const r = run(["--budget", "large", "--role", "advisor=nowhere/missing-model"]);
 		assert.notEqual(r.status, 0);
@@ -307,6 +377,12 @@ describe("apply-models", () => {
 		const r = run(["--budget", "large", "--agent", "sonic=acme/claude-opus-5-5:max"], { catalog });
 		assert.notEqual(r.status, 0);
 		assert.equal(r.calls.length, 0);
+	});
+
+	test("a model chosen for an agent without an effort gets the budget's effort", () => {
+		const r = run(["--budget", "large", "--agent", "security-reviewer=beta/gemini-3-pro"]);
+		assert.equal(r.status, 0, r.stderr);
+		assert.equal(r.written("task.agentModelOverrides")["security-reviewer"], "beta/gemini-3-pro:xhigh");
 	});
 
 	test("a stale persisted role is re-picked instead of failing", () => {

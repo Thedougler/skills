@@ -32,6 +32,8 @@ const LADDER = ["max", "xhigh", "high", "medium", "low", "minimal"];
 const SUFFIXES = new Set([...LADDER, "persistent", "off", "auto", "inherit"]);
 const ANY_MODEL = new Set(["off", "auto", "inherit"]);
 
+const KEYS = { role: "modelRoles", agent: "task.agentModelOverrides" };
+
 // The roles that pstack sets, their tier, and what runs on them. `judge` isn't one: omp's decision model answers `find`,
 // eval's `judge()` and judged rules, and a chat model there turns the automatic ones off.
 const ROLES = {
@@ -45,19 +47,23 @@ const ROLES = {
 	tiny: { tier: "small", use: "mechanical edits", pin: "low" },
 	commit: { tier: "small", use: "commit messages", pin: "low" },
 };
+// Roles whose models answer something else than a chat, so no agent can run on them: omp://models.md, "Built-in roles".
+const OTHER_ROLES = new Set(["judge", "image", "web", "speech", "dictation"]);
+// Where omp looks for the model of an unset role, as far as configuration decides it: the same page.
+const INHERITS = { advisor: "slow", slow: "default", smol: "default", tiny: "smol", memory: "tiny", widget: "smol" };
 const JUDGE = "judge is omp's decision model, for find, eval's judge() and judged rules, so pstack never sets it";
 
 // The chat roles that omp has without configuration: omp://models.md, "Built-in roles".
 const BUILT_IN_ROLES = new Set([...Object.keys(ROLES), "default", "memory", "widget"]);
 
-// The agents that omp bundles, and the role each runs on. `security-reviewer` is the second opinion beside `reviewer`,
-// so `recommendAgents` gives it a model of another family instead.
+// The agents that omp bundles, the role each runs on, and for a model named directly, the role whose effort it gets.
+// `security-reviewer` is the second opinion beside `reviewer`, so it gets a model of another family instead of a role.
 const AGENTS = {
-	task: { value: "@task", use: "planning, design and implementation" },
-	scout: { value: "@smol", use: "read-only exploration" },
-	reviewer: { value: "@advisor", use: "reviews, judging and synthesis" },
-	"security-reviewer": { value: null, use: "the second opinion" },
-	sonic: { value: "@tiny", use: "mechanical edits" },
+	task: { value: "@task", like: "task", use: "planning, design and implementation" },
+	scout: { value: "@smol", like: "smol", use: "read-only exploration" },
+	reviewer: { value: "@advisor", like: "advisor", use: "reviews, judging and synthesis" },
+	"security-reviewer": { value: null, like: "advisor", use: "the second opinion" },
+	sonic: { value: "@tiny", like: "tiny", use: "mechanical edits" },
 };
 
 // Agents that earlier versions of this script mapped, and that omp doesn't bundle.
@@ -102,32 +108,37 @@ function omp(...args) {
 	return execFileSync("omp", args, { encoding: "utf8", maxBuffer: 64 << 20 });
 }
 
-// A failed read throws: with the default in its place, a later write would replace the user's record. Only an unset
-// key, which is empty output or a null value, gives the default.
-function getConfig(key, fallback = {}) {
-	let value;
+// A failed read throws: with the default in its place, a later write would replace the user's record.
+function readConfig(...args) {
 	try {
-		const out = omp("config", "get", key, "--json").trim();
-		value = out ? JSON.parse(out).value : null;
+		return JSON.parse(omp("config", ...args, "--json").trim() || "{}");
 	} catch (err) {
-		throw new Error(`cannot read ${key} from omp config: ${err.message}`);
+		throw new Error(`cannot read omp config: ${err.message}`);
 	}
-	if (value == null) return fallback;
+}
+
+function valueOf(key, entry, fallback) {
+	const value = entry?.value ?? fallback;
 	if (typeof value !== "object" || Array.isArray(value) !== Array.isArray(fallback)) {
 		throw new Error(`${key} in omp config is not a ${Array.isArray(fallback) ? "list" : "record"}`);
 	}
 	return value;
 }
 
-// The chat models that `enabledModels` admits, by selector. An empty list of globs admits all.
+// What applies here, with the project's settings and the environment merged in.
+const effectiveConfig = (key, fallback = {}) => valueOf(key, readConfig("get", key), fallback);
+
+// What the user's own file sets. `omp config set` replaces the record there, so nothing else may go into it.
+function globalConfig() {
+	const settings = readConfig("list", "--scope=global");
+	return Object.fromEntries(Object.values(KEYS).map((key) => [key, valueOf(key, settings[key], {})]));
+}
+
+// The chat models that `enabledModels` admits, by selector. An empty list admits all.
 function usableModels() {
-	const globs = getConfig("enabledModels", []).map(
-		(glob) => new RegExp(`^${String(glob).replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*")}$`),
-	);
 	const models = new Map();
 	for (const m of JSON.parse(omp("models", "--json")).models ?? []) {
 		if (m.kind && m.kind !== "chat") continue;
-		if (globs.length && !globs.some((glob) => glob.test(m.selector))) continue;
 		models.set(m.selector, {
 			selector: m.selector,
 			id: m.id ?? m.selector.slice(m.selector.indexOf("/") + 1),
@@ -136,8 +147,27 @@ function usableModels() {
 			images: (m.input ?? []).includes("image"),
 		});
 	}
-	if (models.size === 0) throw new Error("no models pass enabledModels; widen it before configuring roles");
-	return models;
+	const entries = effectiveConfig("enabledModels", []);
+	const usable = entries.length ? new Map(entries.flatMap((e) => matching(models, String(e))).map((m) => [m.selector, m])) : models;
+	if (usable.size === 0) throw new Error("no models pass enabledModels; widen it before configuring roles");
+	return usable;
+}
+
+// The models that omp reads a selector as: omp://models.md, "CLI and pattern parsing". A glob, then an exact selector,
+// an exact id, and for a name without a provider, a part of the id.
+function matching(models, value) {
+	const all = [...models.values()];
+	const wanted = split(value.trim()).base.toLowerCase();
+	const is = (test) => all.filter((m) => test(m.selector.toLowerCase()) || test(m.id.toLowerCase()));
+	if (/[*?]/.test(wanted)) {
+		const glob = wanted.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".");
+		return is((name) => new RegExp(`^${glob}$`).test(name));
+	}
+	const exact = is((name) => name === wanted);
+	if (exact.length) return exact;
+	// An upstream pin, as in openrouter/anthropic/claude-sonnet-5@anthropic
+	if (/.@/.test(wanted)) return is((name) => name === wanted.replace(/@[^@]*$/, ""));
+	return wanted && !wanted.includes("/") ? all.filter((m) => m.id.toLowerCase().includes(wanted)) : [];
 }
 
 // A trailing `:token` is an effort only when omp reads it as one. Model ids have colons of their own, as in `…-v1:0`.
@@ -165,42 +195,64 @@ function distance(model) {
 	return model.id.includes("/") ? 2 : 1;
 }
 
-// The newest model of the best line for the tier, from the closest provider that has one.
+// The newest model of the best line for the tier, from the closest provider that has the line's tier. Null when only
+// models are left that no line names: nothing says how strong those are.
 function pick(models, { tier, images }, avoidFamily = null) {
 	const candidates = [...models.values()].filter((m) => (!images || m.images) && familyOf(m) !== avoidFamily);
-	for (const steps of [0, 1, 2]) {
-		const near = candidates.filter((m) => distance(m) === steps);
-		for (const pattern of NEAREST[tier].flatMap((t) => TIERS[t])) {
-			const line = near.filter((m) => pattern.test(nameOf(m)));
-			if (line.length) return line.reduce((best, m) => (generation(m) > generation(best) ? m : best));
+	for (const patterns of NEAREST[tier].map((t) => TIERS[t])) {
+		for (const steps of [0, 1, 2]) {
+			const near = candidates.filter((m) => distance(m) === steps);
+			for (const pattern of patterns) {
+				const line = near.filter((m) => pattern.test(nameOf(m)));
+				if (line.length) return line.reduce((best, m) => (generation(m) > generation(best) ? m : best));
+			}
 		}
 	}
-	return candidates[0] ?? null;
+	return null;
 }
 
-// The model that a role's or an agent's value leads to. omp takes the first of a list, and follows `@role`.
-function modelOf(value, roles, models, seen = new Set()) {
-	if (typeof value !== "string") return null;
-	const { base } = split(value.split(",")[0].trim());
-	if (!base.startsWith("@")) return models.get(base) ?? null;
-	if (seen.has(base)) return null;
-	return modelOf(roles[base.slice(1)], roles, models, seen.add(base));
+// The model that a role's or an agent's value leads to: the first of a list that is usable, through `@role`.
+function modelOf(value, roles, models, seen = []) {
+	for (const part of typeof value === "string" ? value.split(",") : []) {
+		const { base } = split(part.trim());
+		const model = base.startsWith("@") ? modelOfRole(base.slice(1), roles, models, seen) : matching(models, base)[0];
+		if (model) return model;
+	}
+	return null;
+}
+
+function modelOfRole(name, roles, models, seen = []) {
+	if (!name || seen.includes(name) || OTHER_ROLES.has(name)) return null;
+	return modelOf(roles[name] ?? `@${INHERITS[name] ?? ""}`, roles, models, [...seen, name]);
 }
 
 // What the user asks for by name is refused when it can't work, because `omp config set` accepts anything and the
-// mistake would only show when a subagent fails to start.
-function checkChoice(flag, value, models, roles) {
+// mistake would only show when a subagent fails to start. A model without an effort gets the budget's.
+function checkChoice(flag, value, target, models, roles) {
 	const { base, effort } = split(value);
 	if (base.startsWith("@")) {
 		const role = base.slice(1);
 		if (role === "judge") throw new Error(`${flag}: ${JUDGE}`);
+		if (OTHER_ROLES.has(role)) throw new Error(`${flag}: ${base} doesn't hold a chat model`);
 		if (!BUILT_IN_ROLES.has(role) && !Object.hasOwn(roles, role)) throw new Error(`${flag}: there is no role ${base}`);
-		return;
+		return value;
 	}
 	const model = models.get(base);
 	if (!model) throw new Error(`${flag}: ${base} is not in the usable catalog`);
 	if (effort && !ANY_MODEL.has(effort) && !model.efforts.includes(effort)) {
 		throw new Error(`${flag}: ${model.id} does not support ${effort}`);
+	}
+	return effort ? value : withEffort(model, target);
+}
+
+// Aliases that lead back to a role they started from, as in slow=@plan with plan=@slow.
+function checkAliases(roles, names) {
+	for (const name of names) {
+		const seen = [];
+		for (let at = name; at; at = String(roles[at] ?? "").match(/^@([^:,]+)/)?.[1]) {
+			if (seen.includes(at)) throw new Error(`--role ${name}=${roles[name]}: @${at} leads back to itself`);
+			seen.push(at);
+		}
 	}
 }
 
@@ -221,9 +273,10 @@ function isDefined(agent, agentDir) {
 
 function resolve({ budget, chosen, keep }) {
 	const models = usableModels();
-	const roles = { ...getConfig("modelRoles") };
-	const agents = { ...getConfig("task.agentModelOverrides") };
-	const efforts = BUDGETS[budget];
+	const before = globalConfig();
+	const roles = { ...before[KEYS.role] };
+	const agents = { ...before[KEYS.agent] };
+	const targetOf = (role) => ROLES[role].pin ?? BUDGETS[budget][ROLES[role].tier];
 	const changes = [];
 	const notes = [];
 
@@ -251,47 +304,56 @@ function resolve({ budget, chosen, keep }) {
 		else record[name] = value;
 	}
 
+	for (const [name, value] of Object.entries(chosen.role)) {
+		chosen.role[name] = checkChoice(`--role ${name}=${value}`, value, targetOf(name), models, roles);
+	}
 	for (const [name, spec] of Object.entries(ROLES)) {
-		const target = spec.pin ?? efforts[spec.tier];
-		if (chosen.role[name]) {
-			checkChoice(`--role ${name}=${chosen.role[name]}`, chosen.role[name], models, roles);
-			const model = models.get(chosen.role[name]);
-			if (model) chosen.role[name] = withEffort(model, target);
-		}
+		const target = targetOf(name);
 		const model = pick(models, spec);
-		if (!model) throw new Error(`no usable model for role ${name}`);
+		if (!model) {
+			settle("role", roles, name, roles[name], "");
+			notes.push(`${name}: no usable model is one that pstack knows, so it recommends none; choose one with --role ${name}=<provider>/<model>`);
+			continue;
+		}
 		const recommended = withEffort(model, target);
-		const now = modelOf(roles[name], roles, models);
+		const now = modelOfRole(name, roles, models);
 		let reason = `${nameOf(model)} is the ${spec.tier} model here for ${spec.use}`;
 		if (roles[name] && !now) reason = `the current model is not in the usable catalog, and ${reason}`;
-		else if (now === model) reason = `${split(recommended).effort ?? "no effort"} is what the ${spec.pin ? "role" : `${budget} budget`} asks of ${nameOf(model)}`;
+		else if (roles[name] && now === model) reason = `${target} is what the ${spec.pin ? "role" : `${budget} budget`} asks of ${nameOf(model)}`;
 		settle("role", roles, name, recommended, reason);
 		const effort = split(recommended).effort;
 		if (roles[name] === recommended && effort !== target) {
 			notes.push(`${name}: ${nameOf(model)} has ${effort ?? "no effort level"} at or below the ${target} that the budget asks for`);
 		}
 	}
+	checkAliases(roles, Object.keys(chosen.role));
 
-	for (const [name, value] of Object.entries(chosen.agent)) checkChoice(`--agent ${name}=${value}`, value, models, roles);
+	for (const [name, value] of Object.entries(chosen.agent)) {
+		chosen.agent[name] = checkChoice(`--agent ${name}=${value}`, value, targetOf(AGENTS[name].like), models, roles);
+	}
 	for (const [name, { value, use }] of Object.entries(AGENTS)) {
 		if (value) settle("agent", agents, name, value, `pstack runs ${use} on ${value}`);
 	}
 
-	// After `reviewer` is settled, because the second opinion has to differ from the model it really gets.
+	// After `reviewer` is settled, because the second opinion has to differ from the model it really gets. When that
+	// can't be told, a second opinion that works stays, and otherwise the strong model stands in for the reviewer's.
 	const reviewer = modelOf(agents.reviewer, roles, models);
-	const second = reviewer && pick(models, { tier: "strong" }, familyOf(reviewer));
-	if (second) {
-		const reason = `the second opinion has to come from another family than reviewer's ${nameOf(reviewer)}`;
-		settle("agent", agents, "security-reviewer", withEffort(second, efforts.strong), reason);
-	} else {
-		settle("agent", agents, "security-reviewer", "@advisor", "no model of another family is usable, so it reviews on the strong one");
+	const other = () => modelOf(agents["security-reviewer"], roles, models);
+	const first = reviewer ?? modelOfRole("advisor", roles, models) ?? pick(models, ROLES.advisor);
+	const second = first && pick(models, ROLES.advisor, familyOf(first));
+	let recommended = "@advisor";
+	let reason = "no known model of another family is usable, so it reviews on the strong one";
+	if (!reviewer && other()) recommended = agents["security-reviewer"];
+	else if (second) {
+		recommended = withEffort(second, targetOf("advisor"));
+		reason = `the second opinion has to come from another family than ${nameOf(first)}, which reviews`;
 	}
-	const other = modelOf(agents["security-reviewer"], roles, models);
-	if (!reviewer || !other) {
+	settle("agent", agents, "security-reviewer", recommended, reason);
+	if (!reviewer || !other()) {
 		notes.push("reviewer or security-reviewer leads to no usable model, so nothing shows that the panel has an independent second opinion");
-	} else if (familyOf(reviewer) === familyOf(other)) {
+	} else if (familyOf(reviewer) === familyOf(other())) {
 		notes.push(
-			`the panel has no independent second opinion: reviewer (${nameOf(reviewer)}) and security-reviewer (${nameOf(other)}) are both ${familyOf(other)} models`,
+			`the panel has no independent second opinion: reviewer (${nameOf(reviewer)}) and security-reviewer (${nameOf(other())}) are both ${familyOf(reviewer)} models`,
 		);
 	}
 
@@ -302,7 +364,16 @@ function resolve({ budget, chosen, keep }) {
 			if (!isDefined(name, agentDir)) settle("agent", agents, name, undefined, "omp has no agent of this name, and pstack no longer uses it");
 		}
 	}
-	return { roles, agents, changes, notes };
+
+	// `omp config set` writes the user's file, and a project's file or an environment variable goes before it.
+	for (const [kind, names] of [["role", Object.keys(ROLES)], ["agent", Object.keys(AGENTS)]]) {
+		const effective = effectiveConfig(KEYS[kind]);
+		for (const name of names) {
+			if (effective[name] === before[KEYS[kind]][name]) continue;
+			notes.push(`${kind} ${name}: the project's .omp/config.yml or the environment sets ${effective[name]}, which goes before what this writes`);
+		}
+	}
+	return { before, roles, agents, changes, notes };
 }
 
 function table(roles, agents) {
@@ -350,11 +421,11 @@ function parse(argv) {
 function main(argv) {
 	const args = parse(argv);
 	if (args.show) {
-		console.log(table(getConfig("modelRoles"), getConfig("task.agentModelOverrides")));
+		console.log(table(effectiveConfig(KEYS.role), effectiveConfig(KEYS.agent)));
 		return;
 	}
 
-	const { roles, agents, changes, notes } = resolve(args);
+	const { before, roles, agents, changes, notes } = resolve(args);
 	console.log(table(roles, agents));
 	if (changes.length) console.log(`\nchanges:\n${changes.join("\n")}`);
 	if (notes.length) console.log(`\nnotes:\n${notes.map((note) => `- ${note}`).join("\n")}`);
@@ -364,8 +435,8 @@ function main(argv) {
 	}
 
 	const written = [];
-	for (const [key, record] of [["modelRoles", roles], ["task.agentModelOverrides", agents]]) {
-		if (isDeepStrictEqual(getConfig(key), record)) continue;
+	for (const [key, record] of [[KEYS.role, roles], [KEYS.agent, agents]]) {
+		if (isDeepStrictEqual(before[key], record)) continue;
 		try {
 			omp("config", "set", key, JSON.stringify(record));
 		} catch (err) {

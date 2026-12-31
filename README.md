@@ -47,7 +47,7 @@ are off.
 ## pstack
 
 A set of skills for rigorous agent work in [oh-my-pi](https://omp.sh/) (omp), which refer to each other. They need omp,
-and [Bun](https://bun.sh/) for the scripts of `poteto-mode`. Install them all, run `/skill:setup-pstack` once to choose
+[Node.js](https://nodejs.org/) for `setup-pstack`, and [Bun](https://bun.sh/) for the scripts of `poteto-mode`. Install them all, run `/skill:setup-pstack` once to choose
 models, and start a task with `/skill:poteto-mode`. `/skill:poteto-help` says which skill fits a question.
 
 | For | Skills |

@@ -104,7 +104,7 @@ Use only the five agents that omp bundles.
 
 A skill you route to (`how`, `why`, `interrogate`, `reflect`, `swarm`) chooses its own agents. Respect what it prescribes.
 
-**Models are configuration.** Each agent's model comes from `task.agentModelOverrides` and `modelRoles` in the active profile's `config.yml`, which `/skill:setup-pstack` writes, and `/skill:setup-pstack --show` prints. Never write a `model` in an item: omp refuses one for an agent that has an override. The hardest changes (cross-cutting design, gnarly concurrency, subtle algorithms) stay with you when your session runs the strongest model.
+**Models are configuration.** Each agent's model comes from `task.agentModelOverrides` and `modelRoles` in the active profile's `config.yml`, which `/skill:setup-pstack` writes, and `/skill:setup-pstack --show` prints. Never write a `model` in an item: omp refuses one for an agent that has an override. The hardest changes (cross-cutting design, gnarly concurrency, subtle algorithms) need the strongest judgment model: `/skill:setup-pstack` with `--agent task=@slow` runs `task` on it.
 
 **A second opinion** is the same prompt against an agent on a model of another family. Agreement is high-signal. Claim independence only from the resolved models that the results report. If two agents ran on the same model, say so.
 
@@ -114,6 +114,7 @@ A skill you route to (`how`, `why`, `interrogate`, `reflect`, `swarm`) chooses i
 
 - **Batch.** Put independent participants in one call and start all of them before you read any result. Name each so that you still recognize it an hour later, and track it by that name, never by arrival order.
 - **Point, don't paste.** Pass file pointers and explicit worktree or output paths. Shared bulk goes in `local://<name>.md`.
+- **Free the report.** omp's `reviewer` and `security-reviewer` have an output schema of their own, for code findings. Where the schema has `outputSchema`, set one for the report you need on each of their items that isn't a plain code or security review, such as a comment audit, a synthesis, a judgment, or a design. `{"type": "string"}` takes any text.
 - **Separate the writers.** Concurrent writers get `isolated: true` where the schema has it, or a worktree each, unless their outputs can't overlap. Check the patch, branch, or applied change that omp reports. An agent that must take follow-ups in the same workspace stays non-isolated.
 - **Separate the judges.** Implementation, review, judgment, and synthesis each get their own session. Freeze the candidates (branches, head SHAs, artifacts) before you start their reviewers in a new batch, and freeze the reviews before you start a synthesis. No reviewer races a moving head, and you never steer one toward a conclusion.
 

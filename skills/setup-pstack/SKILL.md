@@ -59,21 +59,21 @@ Ask with `ask`, one question for the whole list: take all the recommendations (t
 
 - **Take it:** no flag needed.
 - **Stay with the current setting:** `--keep-role <name>` or `--keep-agent <name>`.
-- **Pick another model:** `--role <name>=<provider>/<model>[:effort]`, or `--agent <name>=<selector or @role>`. Offer models that `omp models` lists. Without an effort, a role gets the budget's.
+- **Pick another model:** `--role <name>=<provider>/<model>[:effort]`, or `--agent <name>=<selector or @role>`. Offer models that `omp models` lists. Without an effort, it gets the budget's.
 
 ```bash
 "$APPLY" --budget large --keep-role slow --role advisor=<provider>/<model>:high --agent sonic=@smol --dry-run
 ```
 
-Preview again after a change, because the recommendation for `security-reviewer` follows from the model that `reviewer` gets. The script refuses a model that isn't in the catalog, an effort that the model lacks, a role that exists nowhere and an agent that omp doesn't bundle. `omp config set` would take them all, and the mistake would show only when a subagent fails to start.
+Preview again after a change, because the recommendation for `security-reviewer` follows from the model that `reviewer` gets. The script refuses a model that isn't in the catalog, an effort that the model lacks, a role that can't run an agent and an agent that omp doesn't bundle. `omp config set` would take them all, and the mistake would show only when a subagent fails to start.
 
 ### 5. Apply and confirm
 
-Run the command that the user agreed to without `--dry-run`. Only pstack's roles and agents change. The one exception is a mapping for `librarian`, `poteto-agent`, `comment-sicko` or `seance`, which earlier versions of this skill wrote. The script removes it unless the user or the project defines an agent of that name. It can't see an agent that a plugin brings: keep that one with `--keep-agent`.
+Run the command that the user agreed to without `--dry-run`. Only pstack's roles and agents change. The one exception is a mapping that an earlier version of this skill wrote for an agent that omp doesn't bundle. The script removes it unless the user or the project defines an agent of that name. It can't see an agent that a plugin brings: keep that one with `--keep-agent`.
 
 A failed read stops the run before anything is written. `modelRoles` is written first, then `task.agentModelOverrides`: if the second write fails, run the same command again. With the same choices, a second run doesn't write.
 
-Say where it was written, as the script prints it. That is the **active profile's** config, and `omp --profile <name>` has its own. New subagents use the new setup.
+Say where it was written, as the script prints it. That is the **active profile's** global config, and `omp --profile <name>` has its own. A project's `.omp/config.yml` goes before it: when one sets a pstack role or agent, the notes say so, and only an edit of that file changes it. New subagents use the new setup.
 
 ### 6. Check the second opinion
 
@@ -105,4 +105,4 @@ Look for a formal verification skill in the project, which runs a verifier such 
 
 To run implementers on the strongest model, use `--agent task=@slow`.
 
-The script knows the current model lines by name (`TIERS` in `apply-models.mjs`). When a vendor starts a new line and the recommendation misses it, pick the model with `--role`.
+The script knows the current model lines by name (`TIERS` in `apply-models.mjs`). When a vendor starts a new line, the recommendation misses it: pick that model with `--role`. With no model that it knows, the script recommends none, and the notes say so.
