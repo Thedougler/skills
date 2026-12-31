@@ -12,7 +12,7 @@ A subagent's model comes from omp's configuration, in two settings:
 
 `scripts/apply-models.mjs` works out the setup that suits pstack best. This skill runs it and talks the result through with the user: **recommend first, and write only what the user picked.**
 
-## Steps
+## Choose a budget
 
 ### 1. Show the current state
 
@@ -35,14 +35,16 @@ The budget sets the effort for each tier of roles:
 
 | tier | roles | large | medium | small |
 |---|---|---|---|---|
-| strong | `slow`, `plan`, `advisor`, `task` | xhigh | high | medium |
+| strong | `slow`, `plan`, `task` | xhigh | high | medium |
 | mid | `designer`, `vision` | high | medium | low |
 | small | `smol` | high | medium | low |
 | pinned | `tiny`, `commit` | low | low | low |
 
-No role runs above xhigh, and the script refuses a choice above it. A model that lacks the effort gets the nearest one below it, and the preview says so.
+The highest effort is xhigh, and the script refuses a choice above it. A model that lacks the effort gets the nearest one below it, and the preview says so.
 
 By default, omp also caps a subagent at the effort of the session that starts it (`task.capEffortAtParent`). Tell the user when their session runs lower than the budget they picked. Where `task.enableEffort` is on, a task item can ask for `hi`, which is the highest effort of its model up to `task.maxEffort`. When that setting is above xhigh, offer `omp config set task.maxEffort xhigh`.
+
+## Pick the models
 
 ### 3. Preview the recommendation
 
@@ -61,10 +63,12 @@ Ask with `ask`, one question for the whole list: take all the recommendations (t
 - **Pick another model:** `--role <name>=<provider>/<model>[:effort]`, or `--agent <name>=<selector or @role>`. Offer models that `omp models` lists. Without an effort, it gets the budget's.
 
 ```bash
-"$APPLY" --budget large --keep-role slow --role advisor=<provider>/<model>:high --agent sonic=@smol --dry-run
+"$APPLY" --budget large --keep-role slow --role plan=<provider>/<model>:high --agent sonic=@smol --dry-run
 ```
 
 Preview again after a change, because the recommendation for `security-reviewer` follows from the model that `reviewer` gets. The script refuses a model that isn't in the catalog, an effort that the model lacks, a role that can't run an agent and an agent that omp doesn't bundle. `omp config set` would take them all, and the mistake would show only when a subagent fails to start.
+
+## Apply and check
 
 ### 5. Apply and confirm
 
@@ -72,7 +76,7 @@ Run the command that the user agreed to without `--dry-run`. Only pstack's roles
 
 A failed read stops the run before anything is written. `modelRoles` is written first, then `task.agentModelOverrides`: if the second write fails, run the same command again. With the same choices, a second run doesn't write.
 
-Say where it was written, as the script prints it. That is the **active profile's** global config, and `omp --profile <name>` has its own. A project's `.omp/config.yml` goes before it: when one sets a pstack role or agent, the notes say so, and only an edit of that file changes it. New subagents use the new setup.
+Say where it was written, as the script prints it. That is the **active profile's** global config, and `omp --profile <name>` has its own. A project's `.omp/config.yml` goes before it. When one sets a pstack role or agent, the notes say so. To change that value, edit the project's file. New subagents use the new setup.
 
 ### 6. Check the second opinion
 
@@ -80,6 +84,8 @@ Say where it was written, as the script prints it. That is the **active profile'
 
 - `enabledModels` admits one family: admit a second, and run the script again.
 - The user kept or picked models of one family: name one of another with `--agent security-reviewer=<provider>/<model>`.
+
+## Offer more skills
 
 ### 7. Offer a verification skill (optional)
 
@@ -95,13 +101,16 @@ Look for a formal verification skill in the project, which runs a verifier such 
 |---|---|---|
 | Planning, design, features, fixes, refactoring, swarm workers, arena candidates | `task` | `@task` |
 | Code exploration and research | `scout` | `@smol` |
-| Reviews, comment audits, judging, synthesis | `reviewer` | `@advisor` |
+| Reviews, comment audits, judging, synthesis | `reviewer` | `@slow` |
 | Security review, and the second opinion beside `reviewer` | `security-reviewer` | a strong model of another family |
 | Mechanical edits | `sonic` | `@tiny` |
 | Deep reasoning in the root session, plan mode, screenshots, commit messages | none: omp itself | `slow`, `plan`, `vision`, `commit` |
 
-**`judge` belongs to omp.** It is the decision model behind `find`, eval's `judge()` and judged rules. With a chat model in that role, the settings `find.enabled: auto` and `ttsr.judge: auto` turn those off. The script never sets it, and refuses `--role judge=...`.
+**`judge` and `advisor` belong to omp.** The script leaves both as they are, and refuses `--role` for them.
 
-A model line above the strong tier is an exception, so the script never recommends one. When the user names it for a task, or two runs of the same brief failed their check, set it with `--agent task=<provider>/<model>`, and set the recommendation again after the task.
+- `judge` is the decision model behind `find`, eval's `judge()` and judged rules. With a chat model in that role, the settings `find.enabled: auto` and `ttsr.judge: auto` turn those off.
+- `advisor` is the model that watches the main session and injects advice while it works (`omp://advisor-watchdog.md`). Reviews that pstack starts run on the `reviewer` agent instead.
+
+A model line above the strong tier is an exception that the script never recommends. When the user names it for a task, or two runs of the same brief failed their check, set it with `--agent task=<provider>/<model>`, and set the recommendation again after the task.
 
 The script knows the current model lines by name (`TIERS` in `apply-models.mjs`). When a vendor starts a new line, the recommendation misses it: pick that model with `--role`. With no model that it knows, the script recommends none, and the notes say so.

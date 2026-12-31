@@ -102,7 +102,7 @@ describe("apply-models", () => {
 		const roles = r.written("modelRoles");
 		assert.equal(roles.default, "acme/claude-opus-5-5");
 		assert.equal(roles.custom, "beta/gemini-3-pro");
-		assert.ok(roles.advisor, "pstack roles are still filled");
+		assert.ok(roles.plan, "pstack roles are still filled");
 	});
 
 	test("only the user's own layer is written: the project's roles are read but not copied into it", () => {
@@ -144,7 +144,7 @@ describe("apply-models", () => {
 		assert.equal(r.status, 0, r.stderr);
 		assert.equal(r.written("modelRoles").slow, "beta/gemini-3-pro:low");
 		assert.equal(r.written("task.agentModelOverrides").scout, "acme/claude-opus-5-5");
-		assert.ok(r.written("modelRoles").advisor, "other roles are still recommended");
+		assert.ok(r.written("modelRoles").plan, "other roles are still recommended");
 		assert.ok(r.written("task.agentModelOverrides").reviewer, "other agents are still recommended");
 		assert.equal(r.written("task.agentModelOverrides").mine, "@advisor");
 	});
@@ -170,30 +170,48 @@ describe("apply-models", () => {
 		assert.equal(r.calls.length, 0);
 	});
 
-	test("a judge role that was set is left as found, since omp owns judge", () => {
-		const r = run(["--budget", "large"], { config: { modelRoles: { judge: "typesafe/jev-preview" } } });
-		assert.equal(r.status, 0, r.stderr);
-		assert.equal(r.written("modelRoles").judge, "typesafe/jev-preview");
+	test("a judge or advisor role that was set is left as found, since omp owns both", () => {
+		for (const [role, value] of [["judge", "typesafe/jev-preview"], ["advisor", "beta/gemini-3-pro:low"]]) {
+			const r = run(["--budget", "large"], { config: { modelRoles: { [role]: value } } });
+			assert.equal(r.status, 0, `${role}: ${r.stderr}`);
+			assert.equal(r.written("modelRoles")[role], value, role);
+		}
 	});
 
-	test("an unset judge role is not filled, since omp owns judge", () => {
+	test("an unset judge or advisor role is not filled, since omp owns both", () => {
+		for (const role of ["judge", "advisor"]) {
+			const r = run(["--budget", "large"]);
+			assert.equal(r.status, 0, `${role}: ${r.stderr}`);
+			assert.equal(r.written("modelRoles")?.[role], undefined, role);
+		}
+	});
+
+	test("--role judge and --role advisor are rejected, pointing at omp's roles", () => {
+		const cases = [
+			{ role: "judge", stderr: /decision model|find|omp/i },
+			{ role: "advisor", stderr: /advisor/ },
+		];
+		for (const { role, stderr } of cases) {
+			const r = run(["--budget", "large", "--role", `${role}=acme/claude-opus-5-5`]);
+			assert.notEqual(r.status, 0, role);
+			assert.equal(r.calls.length, 0, role);
+			assert.match(r.stderr, new RegExp(role), role);
+			assert.match(r.stderr, stderr, role);
+		}
+		const advisor = run(["--budget", "large", "--role", "advisor=acme/claude-opus-5-5"]);
+		assert.match(advisor.stderr, /main session/i);
+	});
+
+	test("code review runs on the slow model: reviewer is @slow", () => {
 		const r = run(["--budget", "large"]);
 		assert.equal(r.status, 0, r.stderr);
-		assert.equal(r.written("modelRoles").judge, undefined);
-	});
-
-	test("--role judge is rejected, pointing at omp's decision model", () => {
-		const r = run(["--budget", "large", "--role", "judge=acme/claude-opus-5-5"]);
-		assert.notEqual(r.status, 0);
-		assert.equal(r.calls.length, 0);
-		assert.match(r.stderr, /judge/);
-		assert.match(r.stderr, /decision model|find|omp/i);
+		assert.equal(r.written("task.agentModelOverrides").reviewer, "@slow");
 	});
 
 	test("an effort suffix omp accepts is read as the effort, not as part of the model id", () => {
 		const own = ["minimal", ...LEVELS, "persistent"];
 		const chosen = {
-			slow: "auto", plan: "off", advisor: "inherit",
+			slow: "auto", plan: "off", commit: "inherit",
 			task: own[0], designer: own[1], vision: own[2], smol: own[3], tiny: own[4],
 		};
 		const flags = Object.entries(chosen).flatMap(([role, suffix]) => ["--role", `${role}=acme/claude-opus-5-5:${suffix}`]);
@@ -244,7 +262,7 @@ describe("apply-models", () => {
 	test("a role that cannot run an agent is refused, and nothing is written", () => {
 		const cases = [
 			{ args: ["--agent", "reviewer=@web"], config: { modelRoles: { web: "web/parallel" } }, stderr: /@web/ },
-			{ args: ["--role", "advisor=@advisor"], config: {}, stderr: /advisor/ },
+			{ args: ["--role", "plan=@plan"], config: {}, stderr: /plan/ },
 		];
 		for (const { args, config, stderr } of cases) {
 			const r = run(["--budget", "large", ...args], { config });
@@ -388,7 +406,7 @@ describe("apply-models", () => {
 	});
 
 	test("an unavailable explicit model is rejected, not substituted", () => {
-		const r = run(["--budget", "large", "--role", "advisor=nowhere/missing-model"]);
+		const r = run(["--budget", "large", "--role", "plan=nowhere/missing-model"]);
 		assert.notEqual(r.status, 0);
 		assert.equal(r.calls.length, 0);
 	});
@@ -407,8 +425,8 @@ describe("apply-models", () => {
 	});
 
 	test("a stale persisted role is re-picked instead of failing", () => {
-		const r = run(["--budget", "large"], { config: { modelRoles: { advisor: "gone/old-model" } } });
+		const r = run(["--budget", "large"], { config: { modelRoles: { plan: "gone/old-model" } } });
 		assert.equal(r.status, 0, r.stderr);
-		assert.ok(r.written("modelRoles").advisor.startsWith("acme/") || r.written("modelRoles").advisor.startsWith("beta/"));
+		assert.equal(r.written("modelRoles").plan, "acme/claude-opus-5-5:xhigh");
 	});
 });

@@ -35,12 +35,10 @@ const ANY_MODEL = new Set(["off", "auto", "inherit"]);
 
 const KEYS = { role: "modelRoles", agent: "task.agentModelOverrides" };
 
-// The roles that pstack sets, their tier, and what runs on them. `judge` isn't one: omp's decision model answers `find`,
-// eval's `judge()` and judged rules, and a chat model there turns the automatic ones off.
+// The roles that pstack sets, their tier, and what runs on them. OMP_OWNED has the ones that it leaves alone.
 const ROLES = {
 	slow: { tier: "strong", use: "deep reasoning in the root session" },
 	plan: { tier: "strong", use: "plan mode" },
-	advisor: { tier: "strong", use: "reviews, judging and synthesis" },
 	task: { tier: "strong", use: "planning, design and implementation in subagents" },
 	designer: { tier: "mid", use: "UI and visual work" },
 	vision: { tier: "mid", use: "reading screenshots and design comps", images: true },
@@ -52,18 +50,23 @@ const ROLES = {
 const OTHER_ROLES = new Set(["judge", "image", "web", "speech", "dictation"]);
 // Where omp looks for the model of an unset role, as far as configuration decides it: the same page.
 const INHERITS = { advisor: "slow", slow: "default", smol: "default", tiny: "smol", memory: "tiny", widget: "smol" };
-const JUDGE = "judge is omp's decision model, for find, eval's judge() and judged rules, so pstack never sets it";
+// Roles that omp itself runs on, with the reason that pstack never sets them. A chat model as `judge` turns the automatic
+// decisions off. `advisor` is no reviewer agent: omp://advisor-watchdog.md.
+const OMP_OWNED = {
+	judge: "judge is omp's decision model, for find, eval's judge() and judged rules, so pstack never sets it",
+	advisor: "advisor is the model that watches omp's main session and injects advice, so pstack never sets it; reviews run on the reviewer agent",
+};
 
 // The chat roles that omp has without configuration: omp://models.md, "Built-in roles".
-const BUILT_IN_ROLES = new Set([...Object.keys(ROLES), "default", "memory", "widget"]);
+const BUILT_IN_ROLES = new Set([...Object.keys(ROLES), "advisor", "default", "memory", "widget"]);
 
 // The agents that omp bundles, the role each runs on, and for a model named directly, the role whose effort it gets.
 // `security-reviewer` is the second opinion beside `reviewer`, so it gets a model of another family instead of a role.
 const AGENTS = {
 	task: { value: "@task", like: "task", use: "planning, design and implementation" },
 	scout: { value: "@smol", like: "smol", use: "read-only exploration" },
-	reviewer: { value: "@advisor", like: "advisor", use: "reviews, judging and synthesis" },
-	"security-reviewer": { value: null, like: "advisor", use: "the second opinion" },
+	reviewer: { value: "@slow", like: "slow", use: "reviews, judging and synthesis" },
+	"security-reviewer": { value: null, like: "slow", use: "the second opinion" },
 	sonic: { value: "@tiny", like: "tiny", use: "mechanical edits" },
 };
 
@@ -283,7 +286,7 @@ function resolve({ budget, chosen, keep }) {
 	const notes = [];
 
 	for (const name of [...Object.keys(chosen.role), ...keep.role]) {
-		if (name === "judge") throw new Error(JUDGE);
+		if (Object.hasOwn(OMP_OWNED, name)) throw new Error(OMP_OWNED[name]);
 		if (!Object.hasOwn(ROLES, name)) throw new Error(`unknown role ${name}, expected one of ${Object.keys(ROLES).join(", ")}`);
 	}
 	for (const name of [...Object.keys(chosen.agent), ...keep.agent]) {
@@ -341,13 +344,13 @@ function resolve({ budget, chosen, keep }) {
 	// can't be told, a second opinion that works stays, and otherwise the strong model stands in for the reviewer's.
 	const reviewer = modelOf(agents.reviewer, roles, models);
 	const other = () => modelOf(agents["security-reviewer"], roles, models);
-	const first = reviewer ?? modelOfRole("advisor", roles, models) ?? pick(models, ROLES.advisor);
-	const second = first && pick(models, ROLES.advisor, familyOf(first));
-	let recommended = "@advisor";
+	const first = reviewer ?? modelOfRole("slow", roles, models) ?? pick(models, ROLES.slow);
+	const second = first && pick(models, ROLES.slow, familyOf(first));
+	let recommended = "@slow";
 	let reason = "no known model of another family is usable, so it reviews on the strong one";
 	if (!reviewer && other()) recommended = agents["security-reviewer"];
 	else if (second) {
-		recommended = withEffort(second, targetOf("advisor"));
+		recommended = withEffort(second, targetOf("slow"));
 		reason = `the second opinion has to come from another family than ${nameOf(first)}, which reviews`;
 	}
 	settle("agent", agents, "security-reviewer", recommended, reason);
