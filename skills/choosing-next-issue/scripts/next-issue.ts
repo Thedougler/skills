@@ -1,0 +1,169 @@
+#!/usr/bin/env node
+// `next-issue`: the open Forgejo issue to do next in the current repository, chosen by omp's model role `judge`.
+import { execFile, execFileSync, spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+import { promisify } from "node:util";
+
+const HELP = `Usage: next-issue
+
+Picks the open Forgejo issue to do next in the repository of the current directory.
+It takes the issues labelled ready-for-agent that no open issue blocks, and omp's model role "judge" chooses among them.
+
+Prints one line of JSON: the issue, or false when there is none (the judge isn't called).
+Exits 0 for both, and 1 on an error.
+
+Examples:
+  next-issue            {"number":7,"title":"...","url":"https://...","confidence":0.8}
+  next-issue | jq .number
+`;
+
+// The state of an issue that an agent can finish without asking: docs/agents/software-factory.md, "File an issue".
+const READY = "ready-for-agent";
+// Labels that rank an issue, from the same section. Their descriptions tell the judge what each means.
+const PRIORITY = /^(p[0-3]|blocks-merging)$/;
+// Groups other issues, and closes with the last of them.
+const GROUP = "umbrella";
+// Where a project states what it is and what it is for.
+const CONTEXT = /^(docs\/)?(README|AGENTS|PRODUCT|FOUNDATION|GOALS?|VISION|ROADMAP)\.md$/i;
+
+// Characters sent to the judge. TypeSafe's Jev reads 32K tokens (`omp models --kind judge`), at about 3 characters each.
+const BUDGET = 72_000;
+const CONTEXT_BUDGET = 16_000;
+
+type Label = { name: string; description: string };
+type Issue = { number: number; title: string; body: string; url: string; labels: Label[] };
+type Dependency = { number: number; state: string; repository: { full_name: string } };
+
+const has = (issue: Issue, label: string) => issue.labels.some(({ name }) => name === label);
+const priorities = (issue: Issue) => issue.labels.filter(({ name }) => PRIORITY.test(name));
+
+const run = (command: string, args: string[]) =>
+	execFileSync(command, args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+const runAsync = promisify(execFile);
+
+/** Cuts the longest texts to one common length, so that together they fit the budget. */
+function shorten(texts: string[], budget: number): string[] {
+	let left = budget;
+	let limit = Infinity;
+	const lengths = texts.map((text) => text.length).sort((a, b) => a - b);
+	for (const [index, length] of lengths.entries()) {
+		const share = Math.floor(left / (lengths.length - index));
+		if (length > share) {
+			limit = Math.max(share, 0);
+			break;
+		}
+		left -= length;
+	}
+	return texts.map((text) => (text.length > limit ? `${text.slice(0, limit)}…` : text));
+}
+
+function repositoryContext(): Record<string, string> {
+	const files = run("git", ["ls-files", "--full-name", ":/"]).split("\n").filter((path) => CONTEXT.test(path));
+	const root = run("git", ["rev-parse", "--show-toplevel"]).trim();
+	const texts = [...files.map((path) => readFileSync(`${root}/${path}`, "utf8")), run("git", ["log", "-20", "--format=%s"])];
+	const names = [...files, "recent commits"];
+	return Object.fromEntries(shorten(texts, CONTEXT_BUDGET).map((text, index) => [names[index], text]));
+}
+
+async function openBlockers(repo: string, issue: Issue): Promise<Dependency[]> {
+	const { stdout } = await runAsync("fgj", ["api", "--paginate", "--slurp", `repos/${repo}/issues/${issue.number}/dependencies`]);
+	return (JSON.parse(stdout) as Dependency[][]).flat().filter((blocker) => blocker.state === "open");
+}
+
+/** How many open issues wait for this one, directly or through others, by priority. A group counts only as a way to others. */
+function waitingFor(issue: Issue, dependents: Map<number, Issue[]>): Record<string, number> {
+	const found = new Set([issue]);
+	const counts: Record<string, number> = {};
+	for (const next of found) {
+		for (const dependent of dependents.get(next.number) ?? []) found.add(dependent);
+		if (next === issue || has(next, GROUP)) continue;
+		const level = priorities(next)[0]?.name ?? "no priority";
+		counts[level] = (counts[level] ?? 0) + 1;
+	}
+	return counts;
+}
+
+/** One request to omp's gateway, with the user's own credentials and fallbacks: omp://auth-broker-gateway.md, "stdio". */
+async function askOmp(path: string, body: object) {
+	const omp = spawn("omp", ["auth-gateway", "stdio"], { stdio: ["pipe", "pipe", "inherit"] });
+	const { promise: failed, reject } = Promise.withResolvers<never>();
+	omp.on("error", reject);
+	omp.stdin.on("error", reject);
+	const answered = (async () => {
+		omp.stdin.write(`${JSON.stringify({ id: 1, path, body })}\n`);
+		for await (const line of createInterface({ input: omp.stdout })) {
+			const answer = JSON.parse(line);
+			if (answer.id !== 1) continue;
+			if (answer.status !== 200) throw new Error(`the judge failed: ${line}`);
+			return answer.body;
+		}
+		throw new Error("omp auth-gateway ended without an answer");
+	})();
+	try {
+		return await Promise.race([answered, failed]);
+	} finally {
+		omp.kill(); // it can stay up after its input ends
+	}
+}
+
+async function judge(repo: string, issues: Issue[], dependents: Map<number, Issue[]>): Promise<{ choice: string; confidence: number }> {
+	const facts = issues.map((issue) => ({
+		priority: priorities(issue).map(({ name, description }) => `${name}: ${description}`).join("; ") || "none",
+		"open issues that wait for it": waitingFor(issue, dependents),
+	}));
+	const taken = JSON.stringify(facts).length + issues.reduce((sum, { title }) => sum + title.length, 0);
+	const texts = shorten(issues.map(({ body }) => body), BUDGET - CONTEXT_BUDGET - taken);
+	const body = {
+		model: "@judge",
+		state: {
+			repository: { name: repo, ...repositoryContext() },
+			issues: Object.fromEntries(issues.map(({ number }, index) => [`#${number}`, { ...facts[index], text: texts[index] }])),
+		},
+		questions: {
+			next: {
+				type: "choice",
+				instructions:
+					"`repository` describes a project and its goals. Which one of `issues` should be completed next, because it brings the project closest to its goals or removes the most harm now? Weigh its priority, and how many open issues wait for it and how high their priority is.",
+				criteria: Object.fromEntries(issues.map(({ number, title }) => [`#${number}`, title])),
+			},
+		},
+	};
+	return (await askOmp("/v1/systemone", body)).answers.next;
+}
+
+async function nextIssue() {
+	const repo = JSON.parse(run("fgj", ["repo", "view", "--json", "nameWithOwner"])).nameWithOwner as string;
+	const open = JSON.parse(run("fgj", ["issue", "list", "-L", "0", "--json", "number,title,body,url,labels"])) as Issue[];
+	if (!open.some((issue) => has(issue, READY))) return false;
+
+	const blockers = await Promise.all(open.map((issue) => openBlockers(repo, issue)));
+	const issues = open.filter((issue, index) => has(issue, READY) && blockers[index].length === 0);
+	if (issues.length === 0) return false;
+
+	const dependents = new Map<number, Issue[]>();
+	for (const [index, issue] of open.entries()) {
+		for (const { number, repository } of blockers[index]) {
+			if (repository.full_name === repo) dependents.set(number, [...(dependents.get(number) ?? []), issue]);
+		}
+	}
+	const { choice, confidence } = await judge(repo, issues, dependents);
+	const picked = issues.find((issue) => `#${issue.number}` === choice);
+	if (!picked) throw new Error(`the judge chose ${choice}, which is not a candidate`);
+	return { number: picked.number, title: picked.title, url: picked.url, confidence };
+}
+
+const args = process.argv.slice(2);
+if (args.includes("--help") || args.includes("-h")) {
+	process.stdout.write(HELP);
+} else if (args.length > 0) {
+	console.error(`next-issue: unknown argument ${args[0]}\n\n${HELP}`);
+	process.exitCode = 1;
+} else {
+	try {
+		console.log(JSON.stringify(await nextIssue()));
+	} catch (error) {
+		console.error(`next-issue: ${error instanceof Error ? error.message : error}`);
+		process.exitCode = 1;
+	}
+}
