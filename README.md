@@ -27,6 +27,7 @@ are off.
 
 | Skill | What it does |
 |---|---|
+| [`3d-router`](skills/3d-router/SKILL.md) | Picks the Blender skills for a 3D task, from modelling to export and reconstruction from references, and says which running Blender to use. It routes to [`RobLe3/cc-blender-skill`](https://github.com/RobLe3/cc-blender-skill). |
 | [bootstrap-project](skills/bootstrap-project/SKILL.md) | Settles a new or young project's foundation before coding: the real goal, researched best-practice choices, gotchas, and a rebuild call for a shaky existing repo, written into the repo as a foundation doc and ADRs. Fits a repo made from a template to the project, and rewrites its default README and `AGENTS.md`. Then sets up your coding agent for it (instructions, skills, tools, permissions, environment and hooks) from its current docs, and has a fresh agent prove the setup. Ends with an interview about what the project should achieve next. |
 | [choosing-next-issue](skills/choosing-next-issue/SKILL.md) | Has an agent choose its next Forgejo issue with a script instead of by hand. The script takes the issues labelled `ready-for-agent` that nothing blocks, and oh-my-pi's judge model picks one. |
 | [ci-events](skills/ci-events/SKILL.md) | Follows a change through GitHub Actions or Forgejo Actions, from push to merge and rollout, and prints one JSON line per thing to act on, such as why a check failed. |
@@ -39,11 +40,13 @@ are off.
 | [grilling](skills/grilling/SKILL.md) | Stress-tests a plan or an idea with rounds of questions until nothing is left open. A copy of [Matt Pocock's skill](https://github.com/mattpocock/skills) that asks through the `ask` tool of oh-my-pi. |
 | [homelab-project-onboarding](skills/homelab-project-onboarding/SKILL.md) | Moves a project repository onto Nick's homelab. Its CI runs on the self-hosted runners, and Flux delivers its image. The app gets private addresses, a Homepage tile, Gatus checks and Vaultwarden secrets on the K3s cluster. |
 | [`implement`](skills/implement/SKILL.md) | Builds what a spec or tickets describe, test-first, then reviews the result. A copy of [Matt Pocock's skill](https://github.com/mattpocock/skills) that agents can also load by themselves. |
+| [marketing-router](skills/marketing-router/SKILL.md) | Picks the marketing skills for a task, such as pricing, copy, SEO or ads. It routes to [`coreyhaines31/marketingskills`](https://github.com/coreyhaines31/marketingskills). |
 | [model-selection](skills/model-selection/SKILL.md) | Picks the leanest model and effort level that completes a task. Its command ranks every pair from live benchmarks, prices and speeds, by what a completed task costs, and names a fallback and the next step up. Works in omp or with a list of your own models. |
 | [project-commands](skills/project-commands/SKILL.md) | Runs tests, lint and probes through the commands a project already has, and improves them when the same friction returns. Shows how to spot a green run that skipped the test you meant. Worked examples cover mise, just, make, monorepos, dev containers and worktrees. |
 | [red-phase](skills/red-phase/SKILL.md) | Writes the red phase of TDD for one slice, before the code exists. It commits one to three failing tests in the exact test files a brief names, each red for its stated reason. |
 | [riff-with-me](skills/riff-with-me/SKILL.md) | Turns a chaotic brain dump into a solid written design, in conversation with a senior mentor. The mentor recommends the best known way and says why, after a web search when it isn't sure. The design records each decision with its reason, and what is still open or parked. Works with Matt Pocock's skills where they are installed, such as `prototype` during the conversation and `to-spec` after it. |
 | [root-cause-fix](skills/root-cause-fix/SKILL.md) | Fixes a reported problem once, at its root. It looks for the cause behind the symptom and for the same mistake elsewhere. A guard then fails if the problem comes back, and old workarounds go. Works alongside Matt Pocock's `diagnosing-bugs` and `tdd`. |
+| [web-router](skills/web-router/SKILL.md) | Picks the skills for a website or web app from what the project is built with and what you ask for: design, motion, components, accessibility, TypeScript, browser tests and hosting. |
 
 ## pstack
 
