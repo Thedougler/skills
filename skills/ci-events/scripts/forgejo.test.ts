@@ -57,6 +57,7 @@ function forgejo(from: string, { remotes = ORIGIN, env = {}, over = () => undefi
 		}
 		if (path.startsWith("git/refs/pull/")) return first && [{ ref: `refs/pull/${n}/head`, object: { sha: first.refs_head } }];
 		if (path === `pulls/${n}`) return first && pull(first);
+		if (path === `pulls/${n}/reviews`) return first && [];
 		if (path === "pulls") return recorded.pulls.filter((p) => by(p.created_at)).map(pull).filter((p) => p.state === q.get("state"));
 		if (path === `commits/${sha}/pull`) return recorded.pulls.find((p) => p.merge_commit_sha === sha);
 		if (path === `commits/${sha}/statuses`) return (recorded.statuses[sha] ?? []).filter((s) => by(s.created_at));
@@ -105,6 +106,56 @@ function forgejo(from: string, { remotes = ORIGIN, env = {}, over = () => undefi
 	return { world, events, requests, ask, at: () => new Date(now).toISOString() };
 }
 const AFTER = "2026-12-28T18:00:00-07:00";
+
+test("a review on Forgejo that requests changes is named, until the next commit waits for its own", async () => {
+	const head = "d4753dbddcb86d411397dc13fb3ceaab124bffa0";
+	const pulled = recorded.pulls.find((p) => p.number === 6) as Json;
+	const review = (over: Json): Json => ({
+		id: 1,
+		user: { login: "factory" },
+		state: "REQUEST_CHANGES",
+		commit_id: head,
+		html_url: "https://git.example.org/o/r/pulls/6#issuecomment-1",
+		submitted_at: "2026-12-28T17:46:00-07:00",
+		dismissed: false,
+		...over,
+	});
+	const comment: Json = {
+		id: 2,
+		user: { login: "author" },
+		state: "COMMENT",
+		commit_id: head,
+		html_url: "https://git.example.org/o/r/pulls/6#issuecomment-2",
+		submitted_at: "2026-12-28T17:50:00-07:00",
+		dismissed: false,
+	};
+	const draft = (reviews: Json[]) =>
+		forgejo("2026-12-28T17:44:40-07:00", {
+			over: (path) => {
+				if (path === "pulls/6")
+					return { ...pulled, state: "open", merged: false, merged_at: null, draft: true, head: { ...pulled.head, sha: pulled.refs_head } };
+				if (path === "pulls/6/reviews") return reviews;
+				return undefined;
+			},
+		});
+
+	const requested = review({});
+	const blocked = draft([requested, comment]);
+	await blocked.ask("--pr", "6", "--until", "merged", "--status");
+	assert.equal(blocked.events.at(-1)?.state, "blocked");
+	assert.match(String(blocked.events.at(-1)?.why), /factory.*requested changes|requested changes.*factory/);
+	assert.equal(blocked.events.at(-1)?.url, requested.html_url);
+
+	const next = draft([review({ commit_id: "a57b974929f8170214941170caa747d0ccfb59ab" }), comment]);
+	await next.ask("--pr", "6", "--until", "merged", "--status");
+	assert.equal(next.events.at(-1)?.state, "waiting");
+	assert.match(String(next.events.at(-1)?.why), /review of the new commit/);
+
+	const dismissed = draft([review({ dismissed: true }), comment]);
+	await dismissed.ask("--pr", "6", "--until", "merged", "--status");
+	assert.equal(dismissed.events.at(-1)?.state, "blocked");
+	assert.match(String(dismissed.events.at(-1)?.why), /draft/);
+});
 
 test("one command follows a pull request on Forgejo from its push to the rollout that fails", async () => {
 	const forge = forgejo("2026-12-28T17:43:12-07:00");

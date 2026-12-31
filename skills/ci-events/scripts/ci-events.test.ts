@@ -217,6 +217,7 @@ test("one command follows a change from push to live, through a cancelled run on
 			const merged = t >= 230;
 			if (path === "contents/.github/ci-events.json") return config({ branch: "deploy", flux: true });
 			if (path === "pulls/5") return { body: pull(merged ? { state: "closed", merged, merged_at: at(230), merge_commit_sha: MERGE } : {}) };
+			if (path.startsWith("pulls/5/reviews")) return { body: [] };
 			if (path === "git/ref/heads/topic") return merged ? missing : { body: { object: { sha: HEAD } } };
 			if (path.startsWith(`actions/runs?head_sha=${HEAD}`))
 				return { body: { workflow_runs: [run(t >= 200 ? ended("success", 200) : {})] } };
@@ -312,15 +313,151 @@ const green =
 		more(path, t) ??
 		(path === "pulls/5"
 			? { body: pull(over) }
-			: path === "git/ref/heads/topic"
-				? { body: { object: { sha: HEAD } } }
-				: path.startsWith("actions/runs?head_sha=")
-					? { body: { workflow_runs: [run(ended("success", -60))] } }
-					: path.includes("actions/runs?")
-						? { body: { workflow_runs: [] } }
-						: path.includes("/check-runs")
-							? { body: { check_runs: [] } }
-							: undefined);
+			: path.startsWith("pulls/5/reviews")
+				? { body: [] }
+				: path === "git/ref/heads/topic"
+					? { body: { object: { sha: HEAD } } }
+					: path.startsWith("actions/runs?head_sha=")
+						? { body: { workflow_runs: [run(ended("success", -60))] } }
+						: path.includes("actions/runs?")
+							? { body: { workflow_runs: [] } }
+							: path.includes("/check-runs")
+								? { body: { check_runs: [] } }
+								: undefined);
+
+const changes = (over: Json): Json => ({
+	id: 1,
+	state: "CHANGES_REQUESTED",
+	commit_id: HEAD,
+	html_url: "https://github.com/o/r/pull/5#pullrequestreview-1",
+	submitted_at: at(-60),
+	user: { login: "reviewer[bot]" },
+	...over,
+});
+const commented: Json = {
+	id: 2,
+	state: "COMMENTED",
+	commit_id: HEAD,
+	html_url: "https://github.com/o/r/pull/5#pullrequestreview-2",
+	submitted_at: at(-30),
+	user: { login: "author" },
+};
+const reviewsOf = (list: Json[]): Answer => (path) => (path.startsWith("pulls/5/reviews") ? { body: list } : undefined);
+
+test("a review that requests changes on the head ends the watch, and names the review", async () => {
+	const requested = changes({});
+	for (const draft of [false, true]) {
+		const github = fake(green({ draft }, reviewsOf([requested, commented])));
+		assert.equal(await main(["-R", "o/r", "--pr", "5", "--until", "merged"], github.world), 6);
+		const last = github.events.at(-1);
+		assert.equal(last?.conclusion, "blocked");
+		assert.equal(last?.stage, "merged");
+		assert.match(String(last?.why), /requested changes/);
+		assert.ok(String(last?.why).includes("reviewer[bot]"), String(last?.why));
+		assert.equal(last?.url, requested.html_url);
+		assert.ok(!JSON.stringify(github.events).includes("gh pr ready"));
+
+		const status = fake(green({ draft }, reviewsOf([requested, commented])));
+		await main(["-R", "o/r", "--pr", "5", "--status"], status.world);
+		assert.equal(status.events.at(-1)?.state, "blocked");
+		assert.equal(status.events.at(-1)?.why, last?.why);
+		assert.equal(status.events.at(-1)?.url, requested.html_url);
+	}
+
+	// The fix is pushed while the watch reads the review of the commit before it.
+	let pushed = false;
+	const fixed = fake(
+		green({}, (path) => {
+			if (path === "git/ref/heads/topic") return { body: { object: { sha: pushed ? NEXT : HEAD } } };
+			if (path === "pulls/5") return { body: pull({ head: { sha: pushed ? NEXT : HEAD, ref: "topic", repo: { full_name: "o/r" } } }) };
+			if (!path.startsWith("pulls/5/reviews")) return undefined;
+			pushed = true;
+			return { body: [requested] };
+		}),
+	);
+	assert.equal(await main(["-R", "o/r", "--pr", "5", "--until", "merged", "--timeout", "60"], fixed.world), 4);
+	assert.match(String(fixed.events.at(-1)?.why), /review of the new commit/);
+
+	// A draft that no review explains still ends at once, with the one step that fixes it.
+	const explained: [string, Json[]][] = [
+		["no review", []],
+		["only a comment", [commented]],
+		[
+			"changes on the old commit, approved on the head since",
+			[
+				changes({ commit_id: OLD, submitted_at: at(-7200) }),
+				{ ...changes({ state: "APPROVED", submitted_at: at(-3600) }), id: 3 },
+			],
+		],
+	];
+	for (const [name, list] of explained) {
+		const github = fake(green({ draft: true }, reviewsOf(list)));
+		assert.equal(await main(["-R", "o/r", "--pr", "5", "--until", "merged"], github.world), 6, name);
+		assert.match(String(github.events.at(-1)?.why), /draft/, name);
+		assert.equal(github.events.at(-1)?.next, "gh pr ready 5 -R o/r", name);
+		assert.equal(github.seconds(), 0, name);
+	}
+});
+
+test("a watch waits for the review of the new commit, then for the draft to end, and follows the merge", async () => {
+	const stale = changes({ commit_id: OLD, submitted_at: at(-300) });
+	const approved: Json = {
+		id: 3,
+		state: "APPROVED",
+		commit_id: HEAD,
+		html_url: "https://github.com/o/r/pull/5#pullrequestreview-3",
+		submitted_at: at(100),
+		user: { login: "reviewer[bot]" },
+	};
+	const scenario = (withApproval: boolean, startAt = 0) =>
+		fake(
+			green({}, (path, t) => {
+				if (path.startsWith("pulls/5/reviews"))
+					return { body: [stale, commented, ...(withApproval && t >= 100 ? [approved] : [])] };
+				// The server starts the run of the new commit some seconds after the push.
+				if (path.startsWith("actions/runs?head_sha=") && t < 20) return { body: { workflow_runs: [] } };
+				if (path.startsWith("actions/workflows")) return { body: { total_count: 1 } };
+				if (path === "pulls/5")
+					return {
+						body: pull({
+							draft: t < 170,
+							...(t >= 200 ? { state: "closed", merged: true, merged_at: at(200), merge_commit_sha: MERGE } : {}),
+						}),
+					};
+				if (path.includes("event=push"))
+					return {
+						body: { workflow_runs: t >= 200 ? [run({ id: 2, event: "push", head_sha: MERGE, created_at: at(200), ...ended("success", 200) })] : [] },
+					};
+				if (path.startsWith("actions/runs/2/jobs")) return { body: { jobs: [] } };
+			}),
+			{},
+			startAt,
+		);
+
+	const github = scenario(true);
+	assert.equal(await main(["-R", "o/r", "--pr", "5", "--until", "live"], github.world), 0);
+	assert.equal(github.events.at(-1)?.event, "done");
+	assert.equal(github.events.at(-1)?.stage, "live");
+	assert.ok(!JSON.stringify(github.events).includes("gh pr ready"));
+	const waits = github.events.filter((event) => event.event === "waiting" && event.stage === "merged").map((event) => String(event.for));
+	const first = waits.findIndex((why) => /review of the new commit/.test(why));
+	const second = waits.findIndex((why, i) => i > first && /approved/.test(why));
+	assert.ok(first >= 0 && second > first, `waits for the review, then for the approval: ${JSON.stringify(waits)}`);
+
+	const early = scenario(true, 50);
+	await main(["-R", "o/r", "--pr", "5", "--status"], early.world);
+	assert.equal(early.events.at(-1)?.state, "waiting");
+	assert.equal(early.events.at(-1)?.why, waits[first]);
+
+	const later = scenario(true, 120);
+	await main(["-R", "o/r", "--pr", "5", "--status"], later.world);
+	assert.equal(later.events.at(-1)?.why, waits[second]);
+
+	const quiet = scenario(false);
+	assert.equal(await main(["-R", "o/r", "--pr", "5", "--until", "live"], quiet.world), 0);
+	assert.equal(quiet.events.at(-1)?.event, "done");
+	assert.ok(!JSON.stringify(quiet.events).includes("gh pr ready"));
+});
 
 test("a pull request event wakes the watch before the next poll", async () => {
 	let wake: (() => void) | undefined;
@@ -376,6 +513,7 @@ test("a watch that can't get further ends at once and says why", async () => {
 	const cases: [string, string, Answer, number, number, RegExp][] = [
 		["ci", "conflict", green({ mergeable: false, mergeable_state: "dirty" }, noRuns), 6, 30, /conflict/],
 		["merged", "draft", green({ draft: true }), 6, 30, /draft/],
+		["merged", "conflict while a review is due", green({ draft: true, mergeable: false }, reviewsOf([changes({ commit_id: OLD })])), 6, 30, /conflict/],
 		["merged", "closed", green({ state: "closed" }), 6, 30, /closed/],
 		[
 			"live",
@@ -920,6 +1058,7 @@ test("a verified text-only change skips CI and follows the merge without waiting
 			changed_files: 2,
 			...(t >= merges ? { state: "closed", merged: true, merge_commit_sha: MERGE, merged_at: at(merges) } : {}),
 		}) };
+		if (path.startsWith("pulls/5/reviews")) return { body: [] };
 		if (path === "pulls/5/files?per_page=100") return { headers: { link: `<${page2}>; rel="next"` }, body: [docs] };
 		if (path.endsWith("&page=2")) return { body: [last] };
 		if (path === "git/ref/heads/topic") return { body: { object: { sha: HEAD } } };

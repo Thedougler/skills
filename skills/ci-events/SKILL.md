@@ -20,7 +20,7 @@ ci-events --pr 123 --until live
 | How does one workflow run end? | `ci-events --run <id>` |
 | How does each job of a run end? | `ci-events --run <id> -v` |
 
-By default the watch names only the jobs that failed. With `-v`, it also prints a `job` line with a `conclusion` as each job ends. When you wait for one job of several, add `job` to the events `notify` passes on, and stop the watch when that job's line arrives.
+By default, the only jobs the watch reports are those that failed. With `-v`, it also prints a `job` line with a `conclusion` as each job ends. To wait for one job of several, add `job` to the events `notify` passes on. Stop the watch when that job's line arrives.
 
 In a checkout, `ci-events` follows the repository of the `origin` remote, on GitHub or on [Forgejo](#on-forgejo). For a GitHub repository outside a checkout, add `-R owner/repo`. For another server than the checkout's, name it: `-R github.com/owner/repo`, or give `--pr` the pull request's URL. `ci-events --help` lists every flag, event, exit code and login option.
 
@@ -36,7 +36,7 @@ Start one watch per change and keep working. Start it straight after the push: i
 
 - **It doesn't:** run it in the foreground. If your harness has a command limit, set `--timeout` from that limit. On exit 4 with `conclusion: "timeout"`, run the same command again: it continues without repeating failures.
 
-Use `--status` for a single answer on the way to live. Use `--once` for the selected stage's usual JSON events without polling, for example `ci-events --sha <sha> --once --verbose` for one commit's CI and job details. To wait, run the watch instead of repeating either flag.
+Use `--status` for one answer on the way to live. Use `--once` for the selected stage's usual JSON events without polling: `ci-events --sha <sha> --once --verbose` gives one commit's CI and job details. To wait, run the watch instead of repeating either flag.
 
 The watch runs in the session that delivers the change. A subagent reports its pull request and ends.
 
@@ -44,17 +44,18 @@ The watch runs in the session that delivers the change. A subagent reports its p
 
 | Line | Do |
 |---|---|
-| `step_failed` | Start on the fix. The job still runs, and its `job_failed` brings the cause. |
+| `step_failed` | Start on the fix while the job still runs: its `job_failed` brings the cause. |
 | `job_failed` | Start with `cause`, which puts the lines that explain the failure first, and `tasks`, the checks that failed. For more, search the file in `log`. Reproduce that one check locally, fix it and push. With `--pr`, the watch goes on to the new commit if it is still running. |
 | `done`, exit 0 | The stage you asked for has passed. With the default `--until ci`, that means green, not merged. |
 | `done`, exit 1 | CI, the default branch or a promotion failed. `why` says which. After the fix, start the watch again. |
 | `done`, exit 3 | There was nothing to follow. `why` says whether the target is missing or no workflow ran for it. |
 | `done`, exit 4 | `timeout` means `--timeout` ended the watch, not the change. Run the same command again to go on. `pending` means `--once` found the stage unfinished. |
-| `done`, exit 6 | `why` names what blocks the watch: a draft, a conflict, or a rollout this machine can't see. Clear that, or report it. `next`, when present, is a command that helps. |
-| `done`, exit 69 | `why` names what is missing: the login, a permission or the server itself. When it names a rate limit and says in how many seconds to ask again, asking sooner gets the same answer: start a watch, which waits by itself, instead of repeating `--status` or `--once`. |
+| `done`, exit 6, with a `url` | A review requested changes, and `url` is that review. Answer every finding, by a fix or a reply, in one push. Then start the same watch again: it waits for the review of the new commit and goes on to the merge. Leave a draft as it is, because marking it ready answers no finding. |
+| `done`, exit 6, without one | `why` names what blocks the watch, such as a draft without a review to answer, a conflict or a rollout this machine can't see. Clear that, or report it. `next`, when present, is a command that helps. |
+| `done`, exit 69 | `why` names what is missing: the login, a permission or the server itself. When it says in how many seconds to ask again, a rate limit holds until then, and `--status` or `--once` gets the same answer. Start a watch, which waits by itself. |
 | `status`, exit 0 | Read `stage`, `state` and `why`. Exit 0 means that it answered, not that the change passed. |
-| `head`, `passed`, `queued`, `waiting` | Nothing. They say which commit is followed, which stage has passed, and that the watch waits for a runner or for the server, such as for GitHub's rate limit. |
-| `run`, `job`, `run_completed` | With `-v` only: a run is followed, a job ended, a run ended. Read `conclusion` for the one you wait for. |
+| `head`, `passed`, `queued`, `waiting` | Nothing. They say which commit is followed and which stage has passed. The last two say that the watch waits, such as for a runner, a review or GitHub's rate limit. |
+| `run`, `job`, `run_completed` | With `-v` only: a run is followed, or a job or a run ended. Read `conclusion` for the one you wait for. |
 | `resumed` | Act on the failures in `reported`, unless you already have: an earlier call told them. |
 | No line, exit 2 | The command is wrong. The error output says how, with a correct example. |
 | `tool_error`, exit 70 | `ci-events` broke, not CI. See [Repair the command](#repair-the-command). |
@@ -63,7 +64,7 @@ You are done when the watch has ended and you have acted on its `done` line.
 
 ## Tell it what live means
 
-Without configuration, live means that CI passed on the default branch, on the merge commit or a newer one. When no push run exists and the `paths-ignore` list of the project's `ci.yml` covers the entire change, no deployment is needed. A project that deploys anywhere needs `.github/ci-events.json` on its default branch, or `live` comes before the rollout. The file takes one of two forms.
+Without configuration, live means that CI passed on the default branch, on the merge commit or a newer one. When no push run exists and the `paths-ignore` list of the project's `ci.yml` covers the entire change, live comes without a deployment. A project that deploys anywhere needs `.github/ci-events.json` on its default branch, or `live` comes before the rollout. The file takes one of two forms.
 
 A project whose repository Flux applies:
 
@@ -73,7 +74,7 @@ A project whose repository Flux applies:
 
 `branch` is the branch a promotion moves. `flux` means that Flux applies it: live then needs every Flux Kustomization Ready on a commit that contains the change.
 
-A project that ships an image, which another repository's manifests run:
+A project that publishes an image, which another repository's manifests run:
 
 ```json
 {"live": {"image": "ghcr.io/owner/app", "workflow": "image.yml"}}

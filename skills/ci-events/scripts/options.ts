@@ -26,7 +26,7 @@ export type Verdict =
 	| Pending
 	| { is: "passed"; sha?: string; runs?: number; kustomizations?: number; workloads?: number; why?: string; skipped?: true }
 	| { is: "failed"; why: string; next?: string; conclusion?: "cancelled" }
-	| { is: "blocked"; why: string; next?: string }
+	| { is: "blocked"; why: string; next?: string; url?: string }
 	| { is: "no_run"; why: string };
 
 const USAGE = "usage: ci-events [--pr <number|url> | --sha <sha> | --run <id>] [--until <stage>] [--status] [options]";
@@ -76,7 +76,7 @@ Events:
   waiting      for a change in state, GitHub's limits, or the server to be reachable
   resumed      this call continues one that was cut short after failures: reported (those it told)
   status       the answer of --status: stage, state, why
-  done         conclusion, stage, sha, why, next (a command that helps)
+  done         conclusion, stage, sha, why, next (a command that helps), url (the review that requested changes)
   tool_error   ci-events itself broke
 
 Exit: 0 passed (or --status answered), 1 failed or cancelled, 2 usage, 3 nothing to follow (not

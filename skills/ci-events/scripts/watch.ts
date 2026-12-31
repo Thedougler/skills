@@ -26,6 +26,15 @@ interface Pull {
 	head: { sha: string; ref: string; repo: { full_name: string } | null };
 	base: { ref: string; repo: { default_branch: string } };
 }
+interface Review {
+	state: string;
+	/** The head it was written for. */
+	commit_id: string;
+	html_url: string;
+	submitted_at: string;
+	/** Null once the account is deleted. */
+	user: { login: string } | null;
+}
 /** A closed pull request, or a commit, that can undo a change. */
 interface Undoing {
 	/** What to call it. */
@@ -54,6 +63,8 @@ interface Live {
 class NotFound extends Error {}
 
 const MINUTE = 60_000;
+/** How long a draft whose changes were approved is still the review's own. The factory made it ready 34 to 74 s after the approval on four pull requests. */
+const READIED = 5 * MINUTE;
 /** How many commits of the deploy branch are searched for what Flux said last. */
 const SEARCHED = 30;
 const CONFIG = ".github/ci-events.json";
@@ -262,13 +273,43 @@ class Watch {
 		if (pull?.head.sha === head && await skipsCi(this.#api, head, { pr: pull.number, count: pull.changed_files }))
 			return { is: "passed", sha: head, runs: 0, why: "CI is skipped by its paths-ignore filter" };
 		if (pull?.state === "closed") return { is: "no_run", why: "the pull request closed without a CI run" };
-		if (pull?.draft && this.#stages.includes("merged")) return this.#merged();
+		if (pull?.draft && this.#stages.includes("merged")) {
+			const draft = await this.#merged();
+			if (draft.is === "blocked") return draft;
+		}
 		const workflows = await optional(this.#api.get<{ total_count: number }>("actions/workflows?per_page=1", SLOW));
 		if (workflows?.total_count === 0)
 			return this.#stages.length > 1
 				? { is: "passed", sha: head, runs: 0 }
 				: { is: "no_run", why: "the repository has no workflow" };
 		return { is: "pending", state: "waiting", why: `no workflow run for ${short(head)} yet` };
+	}
+
+	/** What the last verdict of each reviewer who requested changes means for the head; null when none holds it back. */
+	async #reviewed(pull: Pull): Promise<Verdict | null> {
+		const { head } = this.#place;
+		const verdicts = new Map<string, Review>();
+		const requested = new Set<string>();
+		// Oldest first. A reply to a finding is a review too, with the state COMMENTED.
+		for (const review of await this.#api.list<Review>(`pulls/${pull.number}/reviews?per_page=100`)) {
+			if (review.state !== "APPROVED" && review.state !== "CHANGES_REQUESTED") continue;
+			const who = review.user?.login ?? "a deleted user";
+			verdicts.set(who, review);
+			if (review.state === "CHANGES_REQUESTED") requested.add(who);
+		}
+		const last = [...verdicts].filter(([who]) => requested.has(who));
+		const open = last.filter(([, { state }]) => state === "CHANGES_REQUESTED");
+		const now = open.find(([, { commit_id }]) => commit_id === head);
+		if (now) {
+			const [who, { html_url: url }] = now;
+			return { is: "blocked", why: `${who} requested changes: answer every finding in one push, then start the watch again`, url };
+		}
+		const waiting = (why: string): Verdict => ({ is: "pending", state: "waiting", why });
+		if (open.length > 0)
+			return waiting(`CI passed, not merged yet; waiting for a review of the new commit, since ${named(open.map(([who]) => who))} requested changes on an earlier one`);
+		const approved = last.find(([, { commit_id, submitted_at }]) => commit_id === head && this.#world.now() - Date.parse(submitted_at) < READIED);
+		if (pull.draft && approved) return waiting(`${approved[0]} approved the new commit; waiting for the draft to be made ready`);
+		return null;
 	}
 
 	async #merged(): Promise<Verdict> {
@@ -282,11 +323,14 @@ class Watch {
 			return { is: "blocked", why: `merged into ${pull.base.ref}, not ${default_branch}: it goes on when that branch is merged` };
 		}
 		if (pull.state === "closed") return { is: "blocked", why: "the pull request was closed without a merge" };
+		const conflict: Verdict = { is: "blocked", why: "the pull request has a merge conflict: merge its base branch into it" };
+		if (this.#conflicts() && !pull.draft) return conflict;
+		const reviewed = await this.#reviewed(pull);
+		if (reviewed) return reviewed.is === "pending" && this.#conflicts() ? conflict : reviewed;
 		if (pull.draft)
 			return this.#api.forge.name === "GitHub"
 				? { is: "blocked", why: "the pull request is a draft", next: `gh pr ready ${pull.number} -R ${this.#api.repo}` }
 				: { is: "blocked", why: "the pull request is a draft: take `WIP:` off its title" };
-		if (this.#conflicts()) return { is: "blocked", why: "the pull request has a merge conflict: merge its base branch into it" };
 		const facts = `merge state: ${pull.mergeable_state}${elsewhere ? `, base: ${pull.base.ref}` : ""}`;
 		const waiting = (why: string): Verdict => ({ is: "pending", state: "waiting", why: `CI passed, not merged yet; ${why}` });
 		if (pull.auto_merge) return waiting(`auto-merge is on (${facts})`);
@@ -501,7 +545,7 @@ class Watch {
 			if (this.#place.head !== head || this.#place.stage !== stage) continue;
 			const verdict = await this.#ask();
 			// The end of an old head is not the end: look for a push that the last look missed.
-			if (stage === "ci" && verdict.is !== "pending") await this.#locate(0, 0);
+			if ((stage === "ci" && verdict.is !== "pending") || (stage === "merged" && verdict.is === "blocked")) await this.#locate(0, 0);
 			if (this.#place.head !== head || this.#place.stage !== stage || this.#fresh) continue;
 			if (verdict.is !== "passed") return verdict;
 			this.#reached = verdict.sha ?? this.#reached;
@@ -547,6 +591,7 @@ class Watch {
 			state: verdict.is === "pending" ? verdict.state : verdict.is,
 			...("why" in verdict ? { why: verdict.why } : {}),
 			...("next" in verdict ? { next: verdict.next } : {}),
+			...("url" in verdict ? { url: verdict.url } : {}),
 		});
 		return EXIT.success;
 	}

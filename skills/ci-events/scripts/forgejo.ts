@@ -1,6 +1,7 @@
 // Forgejo's API is described at /swagger.v1.json on each server. What it leaves out is from the source of 15.0.15, on
 // codeberg.org/forgejo/forgejo: services/convert/pull.go (a pull request's head), services/actions/commit_status.go (a
-// job's statuses) and models/actions/run.go (a run's duration).
+// job's statuses), models/actions/run.go (a run's duration), modules/structs/pull_review.go (a review's states) and
+// models/issues/review_list.go (the order of reviews).
 /** Forgejo, asked in GitHub's words: GitHub's paths, answered from Forgejo's API in GitHub's shapes. */
 import { Api, type Forge, HttpError, optional, TimeUp, type World } from "./github.ts";
 
@@ -55,6 +56,14 @@ interface NativePull {
 	head: { sha: string; label: string; repo: { full_name: string } | null };
 	base: { ref: string; repo: { default_branch: string } };
 }
+interface NativeReview {
+	state: string;
+	dismissed: boolean;
+	commit_id: string;
+	html_url: string;
+	submitted_at: string;
+	user: { login: string } | null;
+}
 interface NativeCommit {
 	sha: string;
 	commit: { message: string; committer: { date: string } };
@@ -75,6 +84,7 @@ const WORKFLOWS = [".forgejo/workflows", ".github/workflows"] as const;
 /** Forgejo also says `mergeable: false` while it works that out, for some seconds after a push to either branch. */
 const SETTLED = 120 * SECOND;
 const FILE_STATUS: Record<string, string> = { changed: "modified", deleted: "removed" };
+const REVIEW_STATE: Record<string, string> = { REQUEST_CHANGES: "CHANGES_REQUESTED", COMMENT: "COMMENTED" };
 /** A list of commits without what takes Forgejo long to work out. */
 const PLAIN = "stat=false&files=false&verification=false";
 const FULL_SHA = /^[0-9a-f]{40}$/;
@@ -122,6 +132,7 @@ export class Forgejo extends Api {
 			[/^pulls$/, (_, q, age, at) => this.#closed(q, age, at)],
 			[/^pulls\/(\d+)$/, async ([n], _, age, at) => this.#pull(await this.#native(at, `pulls/${n}`, age), age, at)],
 			[/^pulls\/(\d+)\/files$/, ([n], _, age, at) => this.#files(n as string, age, at)],
+			[/^pulls\/(\d+)\/reviews$/, ([n], _, age, at) => this.#reviews(n as string, age, at)],
 			[/^git\/ref\/heads\/(.+)$/, async ([name], _, age, at) => ({ object: { sha: (await this.#branch(name as string, age, at)).commit.id } })],
 			[/^branches\/(.+)$/, async ([name], _, age, at) => ({ commit: { sha: (await this.#branch(name as string, age, at)).commit.id } })],
 			[/^commits$/, (_, q, age, at) => this.#commits(q, age, at)],
@@ -299,6 +310,12 @@ export class Forgejo extends Api {
 	async #files(number: string, maxAge: number, repo: string) {
 		const files = await this.#all<{ status: string }>(repo, `pulls/${number}/files`, maxAge);
 		return files.map((file) => ({ ...file, status: FILE_STATUS[file.status] ?? file.status }));
+	}
+
+	/** Oldest first, as on GitHub. */
+	async #reviews(number: string, maxAge: number, repo: string) {
+		const reviews = await this.#all<NativeReview>(repo, `pulls/${number}/reviews`, maxAge);
+		return reviews.map(({ state, dismissed, ...about }) => ({ ...about, state: dismissed ? "DISMISSED" : (REVIEW_STATE[state] ?? state) }));
 	}
 
 	// --- Runs and their jobs ---
