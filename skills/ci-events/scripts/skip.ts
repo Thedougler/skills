@@ -1,4 +1,4 @@
-/** Recognize the template CI filter without inferring that a different workflow configuration skips CI. */
+/** Read the `paths-ignore` filter of a project's ci.yml, without inferring that a workflow it can't read skips CI. */
 import { type Api, optional } from "./github.ts";
 
 interface ChangedFile {

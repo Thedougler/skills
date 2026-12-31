@@ -63,7 +63,7 @@ You are done when the watch has ended and you have acted on its `done` line.
 
 ## Tell it what live means
 
-Without configuration, live means that CI passed on the default branch, on the merge commit or a newer one. When no push run exists and the template CI filter excludes the entire change, no deployment is needed. A project that deploys anywhere needs `.github/ci-events.json` on its default branch, or `live` comes before the rollout. The file takes one of two forms.
+Without configuration, live means that CI passed on the default branch, on the merge commit or a newer one. When no push run exists and the `paths-ignore` list of the project's `ci.yml` covers the entire change, no deployment is needed. A project that deploys anywhere needs `.github/ci-events.json` on its default branch, or `live` comes before the rollout. The file takes one of two forms.
 
 A project whose repository Flux applies:
 

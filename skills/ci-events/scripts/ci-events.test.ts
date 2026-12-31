@@ -910,7 +910,7 @@ test("a verified text-only change skips CI and follows the merge without waiting
 	const page2 = "https://api.github.com/repos/o/r/pulls/5/files?per_page=100&page=2";
 	const docs = { filename: "docs/help.md", status: "modified" };
 	const readme = { filename: "README.md", status: "modified" };
-	const answer = (last: Json, workflow = TEXT_FILTER): Answer => (path, t) => {
+	const answer = (last: Json, workflow = TEXT_FILTER, merges = 10): Answer => (path, t) => {
 		if (path.startsWith("contents/.github/workflows/ci.yml?ref="))
 			return { body: { content: Buffer.from(workflow).toString("base64") } };
 		if (path === "contents/.github/ci-events.json") return config({ branch: "deploy", flux: true });
@@ -918,7 +918,7 @@ test("a verified text-only change skips CI and follows the merge without waiting
 		if (path === `compare/${MERGE}...${DEPLOYED}`) return { body: { status: "behind" } };
 		if (path === "pulls/5") return { body: pull({
 			changed_files: 2,
-			...(t >= 10 ? { state: "closed", merged: true, merge_commit_sha: MERGE, merged_at: at(10) } : {}),
+			...(t >= merges ? { state: "closed", merged: true, merge_commit_sha: MERGE, merged_at: at(merges) } : {}),
 		}) };
 		if (path === "pulls/5/files?per_page=100") return { headers: { link: `<${page2}>; rel="next"` }, body: [docs] };
 		if (path.endsWith("&page=2")) return { body: [last] };
@@ -930,10 +930,16 @@ test("a verified text-only change skips CI and follows the merge without waiting
 	assert.equal(await main(["-R", "o/r", "--pr", "5", "--until", "live"], watched.world), 0);
 	assert.match(String(watched.events.find((event) => event.event === "passed" && event.stage === "ci")?.why), /paths-ignore/);
 	assert.match(String(watched.events.at(-1)?.why), /no deploy needed/);
+	// A text-only change merges within a minute, so the watch can start after it. The project's list has a path of its own.
+	const own = TEXT_FILTER.replace("- LICENSE", "- LICENSE\n      - .mcp.json");
+	const late = fake(answer({ filename: ".mcp.json", status: "modified" }, own, 0));
+	assert.equal(await main(["-R", "o/r", "--pr", "5"], late.world), 0);
+	assert.match(String(late.events.at(-1)?.why), /paths-ignore/);
 	for (const [file, workflow] of [
 		[{ filename: "nested/notes.md", status: "added" }, TEXT_FILTER],
 		[{ ...readme, status: "renamed", previous_filename: "src/code.ts" }, TEXT_FILTER],
 		[readme, TEXT_FILTER.replace("paths-ignore: *text", "")],
+		[readme, TEXT_FILTER.replace("- LICENSE", '- "!README.md"')],
 	] as const) {
 		const pending = fake(answer(file, workflow));
 		assert.equal(await main(["-R", "o/r", "--pr", "5", "--once"], pending.world), 4);

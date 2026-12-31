@@ -258,11 +258,11 @@ class Watch {
 			return { is: "blocked", why: `the pull request has a merge conflict${onGitHub ? ", so GitHub starts no run" : ""}: merge its base branch into it` };
 		if (!this.#pr) await this.#visible(`commit ${short(head)}`, () => this.#api.get(`commits/${head}`, Number.POSITIVE_INFINITY));
 		if (await this.#runs.findUnlisted(head, others)) return this.#ci();
-		if (this.#pull?.state === "closed") return { is: "no_run", why: "the pull request closed without a CI run" };
-		if (this.#pull?.draft && this.#stages.includes("merged")) return this.#merged();
 		const pull = this.#pull;
 		if (pull?.head.sha === head && await skipsCi(this.#api, head, { pr: pull.number, count: pull.changed_files }))
 			return { is: "passed", sha: head, runs: 0, why: "CI is skipped by its paths-ignore filter" };
+		if (pull?.state === "closed") return { is: "no_run", why: "the pull request closed without a CI run" };
+		if (pull?.draft && this.#stages.includes("merged")) return this.#merged();
 		const workflows = await optional(this.#api.get<{ total_count: number }>("actions/workflows?per_page=1", SLOW));
 		if (workflows?.total_count === 0)
 			return this.#stages.length > 1
