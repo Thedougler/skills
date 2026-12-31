@@ -86,6 +86,13 @@ export class TimeUp extends Error {}
 /** How long an answer of 404, or another refusal of one path, holds: each one costs a request of the hourly limit. */
 const REFUSED = 60_000;
 
+/**
+ * How often a watch asks again with a login that was accepted before, after waits that double from its interval: 70 s in
+ * all by default. The one such refusal seen was over within seconds (2026-12-26). GitHub locks a login out after several
+ * invalid requests in a short time: docs.github.com, "Authenticating to the REST API", "Failed login limit".
+ */
+const LOGIN_RETRIES = 3;
+
 interface Answer {
 	etag: string | null;
 	/** The hash of its text. */
@@ -117,6 +124,8 @@ export class Api {
 	reserves = true;
 	/** Null for a single look; otherwise use the watch's poll interval until GitHub answers again. */
 	retryInterval: number | null = null;
+	/** Whether the server has accepted the login since this process started. */
+	#accepted = false;
 	/** Counts the answers that differed from the one before. */
 	changes = 0;
 	/** Counts the requests that cost some of the hourly limit: all but an unchanged answer (304). */
@@ -189,6 +198,7 @@ export class Api {
 		const method = body === undefined ? "GET" : "POST";
 		const what = `${method} ${url.replace(`${this.#base}/`, "")}`;
 		let reported = false;
+		let loginRetries = 0;
 		for (;;) {
 			await this.#turn();
 			const asked = this.#world.now();
@@ -210,14 +220,20 @@ export class Api {
 				if (response.status !== 304) this.paid++;
 				if (response.ok || response.status === 304) {
 					this.#limits.accepted(asked);
+					this.#accepted = true;
 					return { response, text };
 				}
 				const message = /"message":\s*"([^"]*)/.exec(text)?.[1] ?? "";
 				const limited = this.#limits.refused(response, message, asked);
 				if (limited === "stop") throw new Unavailable(`${this.forge.name} keeps refusing: ${message || "rate limited"}`);
 				if (limited === "wait") continue;
-				if (response.status === 401)
-					throw new Unavailable(`${this.forge.name} refuses this login (401): ${this.forge.login}`);
+				if (response.status === 401) {
+					const refusal = `${this.forge.name} refuses this login (401)`;
+					if (!this.#accepted || this.retryInterval === null || loginRetries === LOGIN_RETRIES)
+						throw new Unavailable(`${refusal}: ${this.forge.login}`);
+					await this.#wait(`${refusal}, which it accepted before`, this.retryInterval * 2 ** loginRetries++);
+					continue;
+				}
 				if (response.status < 500)
 					throw new HttpError(what, response.status, message, response.headers.get("x-accepted-github-permissions"));
 				failure = `answered ${response.status}`;

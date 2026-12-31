@@ -978,6 +978,36 @@ test("a refusal holds for every watch of the login, and one request finds out wh
 	assert.equal(await main(["-R", "o/r", "--pr", "5", "--status"], later.world), 0);
 });
 
+test("a login refused for a moment does not end a running watch, and one refused for good does", async () => {
+	const refused: Reply = { status: 401, body: { message: "Bad credentials" } };
+	const command = ["-R", "o/r", "--pr", "5"];
+	// Refused for one request, then the login works again: the watch runs on to its end.
+	let calls = 0;
+	const moment = fake(green({}, () => (++calls === 2 ? refused : undefined)));
+	assert.equal(await main(command, moment.world), 0);
+	assert.equal(moment.requests.filter(({ status }) => status === 401).length, 1);
+	assert.ok(
+		moment.events.some((e) => e.event === "waiting"),
+		"waiting",
+	);
+	assert.equal(moment.events.at(-1)?.event, "done");
+	assert.equal(moment.events.at(-1)?.conclusion, "success");
+	// Refused from the second request on: the watch ends with the fix named.
+	let seen = 0;
+	const dead = fake(green({}, () => (++seen >= 2 ? refused : undefined)));
+	assert.equal(await main(command, dead.world), 69);
+	assert.equal(dead.events.at(-1)?.conclusion, "unavailable");
+	assert.equal(
+		dead.events.at(-1)?.why,
+		"GitHub refuses this login (401): run `gh auth login`, or set GH_TOKEN to a valid token",
+	);
+	// Refused from the first request: one request is sent, and nothing waits.
+	const never = fake(green({}, () => refused));
+	assert.equal(await main(command, never.world), 69);
+	assert.equal(never.requests.length, 1);
+	assert.equal(never.seconds(), 0);
+});
+
 test("an answer another process got costs nothing again, and is never taken for a new one", async () => {
 	const cache = folder();
 	const first = fake(green(), { cache });

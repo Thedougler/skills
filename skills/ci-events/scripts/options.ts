@@ -73,7 +73,7 @@ Events:
   step_failed  a step failed and its job still runs
   job_failed   cause (the lines that name it), tasks (which failed), log (the whole log, for grep)
   passed       a stage before the last one passed: stage, sha
-  waiting      for a change in state, GitHub's limits, or the server to be reachable
+  waiting      for a change in state, GitHub's limits, or the server to be reachable or to accept the login again
   resumed      this call continues one that was cut short after failures: reported (those it told)
   status       the answer of --status: stage, state, why, and next, url and open_issues as in done
   done         conclusion, stage, sha, why, next (a command that helps), url (the review that requested changes),
@@ -108,8 +108,8 @@ On Forgejo, which a remote on the server of FORGEJO_URL selects, everything work
                A change that was reverted since is not live
 
 GitHub's rate limits: every call with the same login shares them through ~/.cache/ci-events (or
-XDG_CACHE_HOME), so run as many watches as there are changes. While GitHub refuses the login, a
-watch waits, and --status and --once exit 69 with the time to wait in why.
+XDG_CACHE_HOME), so run as many watches as there are changes. While a limit holds, a watch waits,
+and --status and --once exit 69 with the time to wait in why.
 
 Examples:
   ci-events --pr 123
