@@ -3,20 +3,26 @@
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
-import { promisify } from "node:util";
+import { parseArgs, promisify } from "node:util";
 
-const HELP = `Usage: next-issue
+const HELP = `Usage: next-issue [--focus <text>]
 
 Picks the open Forgejo issue to do next in the repository of the current directory.
 It takes the issues labelled ready-for-agent that no open issue blocks, and omp's model role "judge" chooses among them.
 
 An issue whose pull request is merged counts as done, also while it is still open.
 
+Options:
+  --focus <text>  What to work on now, in your own words. The judge prefers the issues that serve it,
+                  and chooses among all of them when none does.
+  -h, --help      Show this help.
+
 Prints one line of JSON: the issue, or false when there is none (the judge isn't called).
 Exits 0 with an issue, 1 with false, and 2 on an error.
 
 Examples:
   next-issue            {"number":7,"title":"...","url":"https://...","confidence":0.8}
+  next-issue --focus "graphics"
   next-issue | jq .number
   /loop --while next-issue /skill:choosing-next-issue     in omp: one issue after another, until none is left
 `;
@@ -138,7 +144,9 @@ async function askOmp(path: string, body: object) {
 	}
 }
 
-async function judge(repo: string, issues: Issue[], dependents: Map<number, Issue[]>): Promise<{ choice: string; confidence: number }> {
+async function judge(repo: string, issues: Issue[], dependents: Map<number, Issue[]>, focus: string): Promise<{ choice: string; confidence: number }> {
+	const focusInstructions = focus
+		&& ` The user wants to focus on this now: ${JSON.stringify(focus)}. Choose among the issues that serve this focus, even when others have a higher priority. Only when no issue serves it, choose among all of them.`;
 	const facts = issues.map((issue) => ({
 		priority: priorities(issue).map(({ name, description }) => `${name}: ${description}`).join("; ") || "none",
 		"open issues that wait for it": waitingFor(issue, dependents),
@@ -155,7 +163,7 @@ async function judge(repo: string, issues: Issue[], dependents: Map<number, Issu
 			next: {
 				type: "choice",
 				instructions:
-					"`repository` describes a project and its goals. Which one of `issues` should be completed next, because it brings the project closest to its goals or removes the most harm now? Weigh its priority, and how many open issues wait for it and how high their priority is.",
+					"`repository` describes a project and its goals. Which one of `issues` should be completed next, because it brings the project closest to its goals or removes the most harm now? Weigh its priority, and how many open issues wait for it and how high their priority is." + focusInstructions,
 				criteria: Object.fromEntries(issues.map(({ number, title }) => [`#${number}`, title])),
 			},
 		},
@@ -163,7 +171,7 @@ async function judge(repo: string, issues: Issue[], dependents: Map<number, Issu
 	return (await askOmp("/v1/systemone", body)).answers.next;
 }
 
-async function nextIssue() {
+async function nextIssue(focus: string) {
 	const repo = JSON.parse(run("fgj", ["repo", "view", "--json", "nameWithOwner"])).nameWithOwner as string;
 	const listed = JSON.parse(run("fgj", ["issue", "list", "-L", "0", "--json", "number,title,body,url,labels"])) as Issue[];
 	if (!listed.some((issue) => has(issue, READY))) return false;
@@ -181,21 +189,29 @@ async function nextIssue() {
 			if (repository.full_name === repo) dependents.set(number, [...(dependents.get(number) ?? []), issue]);
 		}
 	}
-	const { choice, confidence } = await judge(repo, issues, dependents);
+	const { choice, confidence } = await judge(repo, issues, dependents, focus);
 	const picked = issues.find((issue) => `#${issue.number}` === choice);
 	if (!picked) throw new Error(`the judge chose ${choice}, which is not a candidate`);
 	return { number: picked.number, title: picked.title, url: picked.url, confidence };
 }
 
-const args = process.argv.slice(2);
-if (args.includes("--help") || args.includes("-h")) {
+function options() {
+	try {
+		return parseArgs({
+			options: { focus: { type: "string", default: "" }, help: { type: "boolean", short: "h", default: false } },
+		}).values;
+	} catch (error) {
+		console.error(`next-issue: ${error instanceof Error ? error.message : error}\n\n${HELP}`);
+		process.exit(2);
+	}
+}
+
+const { focus, help } = options();
+if (help) {
 	process.stdout.write(HELP);
-} else if (args.length > 0) {
-	console.error(`next-issue: unknown argument ${args[0]}\n\n${HELP}`);
-	process.exitCode = 2;
 } else {
 	try {
-		const issue = await nextIssue();
+		const issue = await nextIssue(focus.trim());
 		console.log(JSON.stringify(issue));
 		process.exitCode = issue ? 0 : 1;
 	} catch (error) {
