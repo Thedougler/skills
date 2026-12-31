@@ -2,7 +2,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { commits, FOLLOWERS, followers, type Kustomization, reported, rollout, type Said, type Status, said } from "./flux.ts";
-import { type Api, HttpError, optional, TimeUp, Unavailable, type World } from "./github.ts";
+import { type Api, HttpError, type LinkedIssue, optional, TimeUp, Unavailable, type World } from "./github.ts";
 import { rollout as imageRollout, releases, WORKLOADS, type Workload } from "./image.ts";
 import type { Listener } from "./listen.ts";
 import { EXIT, HELP, type Options, parse, STAGES, type Stage, UsageError, usage, type Verdict } from "./options.ts";
@@ -579,10 +579,40 @@ class Watch {
 		await this.#plan();
 	}
 
+	/** What to add on the linked issues that the merged pull request left open. `next` closes them, once the change has `arrived`. */
+	async #openIssues(arrived: boolean, why?: string): Promise<{ open_issues?: string[]; next?: string; why?: string }> {
+		const { pr } = this.#options;
+		// A pull request into another branch closes no issue.
+		if (!pr || !this.#place.merge || this.#place.merge.branch !== this.#pull?.base.repo.default_branch) return {};
+		const { repo: own, forge } = this.#api;
+		// Where the change stands is known, so its answer waits for no rate limit and no outage.
+		this.#api.retryInterval = null;
+		const unchecked = (what: string) => ({ why: `${why ? `${why}; ` : ""}could not check the linked issues: ${what}` });
+		let linked: LinkedIssue[];
+		try {
+			linked = await this.#api.linkedIssues(pr);
+		} catch (error) {
+			if (!(error instanceof HttpError || error instanceof Unavailable || error instanceof TimeUp)) throw error;
+			return unchecked(error.message || "no time was left");
+		}
+		const names = (issues: LinkedIssue[]) =>
+			issues.map(({ repo, number }) => `${repo.toLowerCase() === own.toLowerCase() ? "" : repo}#${number}`);
+		const open = linked.filter((issue) => issue.open);
+		const unread = linked.filter((issue) => issue.open === null);
+		const close = forge.name === "GitHub" ? "gh issue close" : "fgj issue close";
+		const server = forge.host ? `${forge.host}/` : "";
+		return {
+			...(open.length > 0 ? { open_issues: names(open) } : {}),
+			...(open.length > 0 && arrived ? { next: open.map(({ repo, number }) => `${close} ${number} -R ${server}${repo}`).join(" && ") } : {}),
+			...(unread.length > 0 ? unchecked(named(names(unread))) : {}),
+		};
+	}
+
 	/** Ask once where the change stands. */
 	async answer(): Promise<number> {
 		const verdict = await this.#judge();
 		const { stage, head, merge } = this.#place;
+		const issues = await this.#openIssues(verdict.is === "passed", "why" in verdict ? verdict.why : undefined);
 		this.#report.print("status", {
 			pr: this.#pr && Number(this.#pr),
 			sha: short(merge?.sha ?? head),
@@ -592,6 +622,7 @@ class Watch {
 			...("why" in verdict ? { why: verdict.why } : {}),
 			...("next" in verdict ? { next: verdict.next } : {}),
 			...("url" in verdict ? { url: verdict.url } : {}),
+			...issues,
 		});
 		return EXIT.success;
 	}
@@ -667,7 +698,8 @@ class Watch {
 			return done("blocked", EXIT.blocked, {
 				why: `CI passed, but ${at.sha} is in no pull request and not on the default branch, so it goes no further`,
 			});
-		return done("success", EXIT.success, { stage: until, ...facts });
+		const issues = await this.#openIssues(true, "why" in facts ? facts.why : undefined);
+		return done("success", EXIT.success, { stage: until, ...facts, ...issues });
 	}
 }
 

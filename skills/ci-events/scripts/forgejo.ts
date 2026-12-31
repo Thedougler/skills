@@ -3,7 +3,7 @@
 // job's statuses), models/actions/run.go (a run's duration), modules/structs/pull_review.go (a review's states) and
 // models/issues/review_list.go (the order of reviews).
 /** Forgejo, asked in GitHub's words: GitHub's paths, answered from Forgejo's API in GitHub's shapes. */
-import { Api, type Forge, HttpError, optional, TimeUp, type World } from "./github.ts";
+import { Api, type Forge, HttpError, type LinkedIssue, optional, TimeUp, type World } from "./github.ts";
 
 interface NativeRun {
 	index_in_repo: number;
@@ -88,6 +88,10 @@ const REVIEW_STATE: Record<string, string> = { REQUEST_CHANGES: "CHANGES_REQUEST
 /** A list of commits without what takes Forgejo long to work out. */
 const PLAIN = "stat=false&files=false&verification=false";
 const FULL_SHA = /^[0-9a-f]{40}$/;
+/** Forgejo's default CLOSE_KEYWORDS (custom/conf/app.example.ini) before `#1` or `owner/repo#1`. */
+const CLOSES = /(?<![^\s([])(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+(?:([\w.-]+\/[\w.-]+))?#(\d+)\b/gi;
+/** The parts of a description in which a keyword closes nothing: a comment, a code block and a code span. */
+const INERT = /<!--[^]*?-->|(`+)[^]*?\1/g;
 /** What a job prints, in its runner's log, and the marks around its steps. */
 const PRINTED = /^\[[^\]]*\] {1,3}(?:\| ?)?/;
 const STEP = /^⭐ Run (?:Main|Pre|Post) /u;
@@ -168,6 +172,20 @@ export class Forgejo extends Api {
 	override async list<T>(path: string, key?: string, maxAge = 0): Promise<T[]> {
 		const body = await this.get<T[] | Record<string, T[]>>(path, maxAge);
 		return key === undefined ? (body as T[]) : ((body as Record<string, T[]>)[key] ?? []);
+	}
+
+	/** Forgejo's API doesn't name them, so they come from the description. */
+	override async linkedIssues(pr: string): Promise<LinkedIssue[]> {
+		const { body } = await this.#native<NativePull>(this.repo, `pulls/${pr}`, 0);
+		const issues = new Map<string, { repo: string; number: number }>();
+		for (const [, repo = this.repo, number] of body.replace(INERT, "").matchAll(CLOSES))
+			issues.set(`${repo}#${number}`.toLowerCase(), { repo, number: Number(number) });
+		return Promise.all(
+			[...issues.values()].map(async ({ repo, number }) => {
+				const issue = await optional(this.#native<{ state: string; pull_request: object | null }>(repo, `issues/${number}`, 0));
+				return { repo, number, open: issue && issue.state === "open" && !issue.pull_request };
+			}),
+		);
 	}
 
 	/** A job's log, from Loki. */

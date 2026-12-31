@@ -75,8 +75,10 @@ Events:
   passed       a stage before the last one passed: stage, sha
   waiting      for a change in state, GitHub's limits, or the server to be reachable
   resumed      this call continues one that was cut short after failures: reported (those it told)
-  status       the answer of --status: stage, state, why
-  done         conclusion, stage, sha, why, next (a command that helps), url (the review that requested changes)
+  status       the answer of --status: stage, state, why, and next, url and open_issues as in done
+  done         conclusion, stage, sha, why, next (a command that helps), url (the review that requested changes),
+               open_issues (with --pr, once merged into the default branch: the issues that the pull request closes
+               and that are still open; next closes them, and why says when they could not be checked)
   tool_error   ci-events itself broke
 
 Exit: 0 passed (or --status answered), 1 failed or cancelled, 2 usage, 3 nothing to follow (not
@@ -92,7 +94,7 @@ green CI on the default branch:
   <default branch>-<commit>. workflow: the file that builds it; a change it skips is live at once.
 
 Login to GitHub: GH_TOKEN, GITHUB_TOKEN, else gh's. Reading CI needs the permissions actions=read,
-contents=read and pull_requests=read.
+contents=read and pull_requests=read, and open_issues needs issues=read.
 
 On Forgejo, which a remote on the server of FORGEJO_URL selects, everything works the same, except:
   login        FORGEJO_TOKEN, with the scopes read:repository and read:issue. Both variables can also be in
@@ -100,6 +102,7 @@ On Forgejo, which a remote on the server of FORGEJO_URL selects, everything work
   --run        the number in the run's URL
   step_failed  never comes: Forgejo doesn't tell the steps of a job
   job_failed   has the log and its cause when LOKI_URL, set beside the token, names a Loki that keeps the runners' logs
+  open_issues  has the issues that the description names after a closing keyword, such as Closes #12
   live         with flux, it comes from the commit statuses flux/<kustomization> on the deploy branch. kubectl,
                where it reaches the cluster, only names the Kustomizations to wait for.
                A change that was reverted since is not live

@@ -96,7 +96,8 @@ export class Limits {
 	/** Keep what an answer says of the hourly limit. */
 	saw(headers: Headers) {
 		const limit = Number(headers.get("x-ratelimit-limit"));
-		if (!(limit > 0)) return;
+		// GraphQL has an hourly limit of its own, and a watch asks it once.
+		if (!(limit > 0) || headers.get("x-ratelimit-resource") === "graphql") return;
 		const remaining = Number(headers.get("x-ratelimit-remaining"));
 		const name = `window-${headers.get("x-ratelimit-reset")}`;
 		const known = this.#files.read(name);

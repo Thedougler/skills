@@ -47,13 +47,15 @@ The watch runs in the session that delivers the change. A subagent reports its p
 | `step_failed` | Start on the fix while the job still runs: its `job_failed` brings the cause. |
 | `job_failed` | Start with `cause`, which puts the lines that explain the failure first, and `tasks`, the checks that failed. For more, search the file in `log`. Reproduce that one check locally, fix it and push. With `--pr`, the watch goes on to the new commit if it is still running. |
 | `done`, exit 0 | The stage you asked for has passed. With the default `--until ci`, that means green, not merged. |
+| `done`, exit 0, with `open_issues` | The change arrived, but these linked issues are still open: the pull request closes them by a closing keyword or a link. Check the pull request against each acceptance criterion of the issue. When all are met, close the issue with its command from `next`. Otherwise, comment on it what is left. |
+| `done`, exit 0, with a `why` that says it could not check the linked issues | The change arrived. Look up each issue that the pull request closes, and treat an open one as above. |
 | `done`, exit 1 | CI, the default branch or a promotion failed. `why` says which. After the fix, start the watch again. |
 | `done`, exit 3 | There was nothing to follow. `why` says whether the target is missing or no workflow ran for it. |
 | `done`, exit 4 | `timeout` means `--timeout` ended the watch, not the change. Run the same command again to go on. `pending` means `--once` found the stage unfinished. |
 | `done`, exit 6, with a `url` | A review requested changes, and `url` is that review. Answer every finding, by a fix or a reply, in one push. Then start the same watch again: it waits for the review of the new commit and goes on to the merge. Leave a draft as it is, because marking it ready answers no finding. |
 | `done`, exit 6, without one | `why` names what blocks the watch, such as a draft without a review to answer, a conflict or a rollout this machine can't see. Clear that, or report it. `next`, when present, is a command that helps. |
 | `done`, exit 69 | `why` names what is missing: the login, a permission or the server itself. When it says in how many seconds to ask again, a rate limit holds until then, and `--status` or `--once` gets the same answer. Start a watch, which waits by itself. |
-| `status`, exit 0 | Read `stage`, `state` and `why`. Exit 0 means that it answered, not that the change passed. |
+| `status`, exit 0 | Read `stage`, `state` and `why`. Exit 0 means that it answered, not that the change passed. Act on `open_issues` as for `done`, once `state` is `passed`. |
 | `head`, `passed`, `queued`, `waiting` | Nothing. They say which commit is followed and which stage has passed. The last two say that the watch waits, such as for a runner, a review or GitHub's rate limit. |
 | `run`, `job`, `run_completed` | With `-v` only: a run is followed, or a job or a run ended. Read `conclusion` for the one you wait for. |
 | `resumed` | Act on the failures in `reported`, unless you already have: an earlier call told them. |
@@ -94,6 +96,7 @@ The command, its options, its events and its exit codes are the same. `ci-events
 | `--run <id>` | The number in the run's URL. |
 | `step_failed` | Never comes, because Forgejo doesn't tell the steps of a job. |
 | `job_failed` | Has `log` and a `cause` from it when `LOKI_URL`, set in the same places, names a Loki that keeps the runners' logs. Forgejo's API has no logs, so without Loki `cause` gives the job's page. |
+| `open_issues` | Linked issues are those that the pull request's description names after a closing keyword, such as `Closes #12` or `Fixes owner/repo#12`. |
 | `live` with `"flux": true` | Comes from the commit statuses `flux/<kustomization>` that Flux sets on the deploy branch. Set the Provider's `commitStatusExpr` to `'flux/' + event.involvedObject.name`. |
 | `live` with an `image` | Works only when `workflow` is a workflow of the project itself. |
 

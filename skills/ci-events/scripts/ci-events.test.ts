@@ -306,12 +306,16 @@ test("only the pushed head is reported, whatever the pull request still says, an
 	]);
 });
 
+const closes = (nodes: Json[]): Reply => ({ body: { data: { repository: { pullRequest: { closingIssuesReferences: { nodes } } } } } });
+
 /** A green pull request that nobody merges, changed by `over`. */
 const green =
 	(over: Json = {}, more: Answer = () => undefined): Answer =>
 	(path, t) =>
 		more(path, t) ??
-		(path === "pulls/5"
+		(path === "graphql"
+			? closes([])
+			: path === "pulls/5"
 			? { body: pull(over) }
 			: path.startsWith("pulls/5/reviews")
 				? { body: [] }
@@ -599,6 +603,87 @@ test("without a project file, live is green CI on the default branch, on the mer
 	const github = fake(answer);
 	assert.equal(await main(["-R", "o/r", "--pr", "5", "--until", "live"], github.world), 0);
 	assert.deepEqual(github.events.at(-1), { event: "done", conclusion: "success", stage: "live", sha: NEWER.slice(0, 10) });
+});
+
+const linkedIssue = (number: number, state: string, nameWithOwner = "o/r") => ({ number, state, repository: { nameWithOwner } });
+const pushedRun = (over: Json) => run({ event: "push", ...over });
+const mergedPull = { state: "closed", merged: true, merged_at: at(-600), merge_commit_sha: MERGE };
+
+/** A merged pull request 5 whose change passes CI on main at 120 s, looked at from `startAt` on. */
+function landed(graphql: Reply, over: Json = mergedPull, startAt = 0) {
+	return fake(
+		green(over, (path, t) => {
+			if (path === "graphql") return graphql;
+			if (path === `compare/${MERGE}...${NEWER}`) return { body: { status: "ahead" } };
+			if (path.startsWith("actions/runs/3/jobs"))
+				return { body: { jobs: [job({ id: 30, run_id: 3, ...(t >= 120 ? { ...ended("success", 120), completed_at: at(120) } : {}) })] } };
+			if (!path.includes("event=push")) return undefined;
+			return {
+				body: {
+					workflow_runs: [
+						pushedRun({ id: 3, head_sha: NEWER, ...(t >= 120 ? ended("success", 120) : {}) }),
+						pushedRun({ id: 2, head_sha: MERGE, ...ended("cancelled", -500) }),
+					],
+				},
+			};
+		}),
+		{},
+		startAt,
+	);
+}
+
+test("a watch that ends live names the linked issues still open, asks GitHub once, and says why when it can't", async () => {
+	const open = landed(closes([linkedIssue(317, "OPEN"), linkedIssue(4, "OPEN", "o/other"), linkedIssue(9, "CLOSED")]));
+	assert.equal(await main(["-R", "o/r", "--pr", "5", "--until", "live"], open.world), 0);
+	assert.deepEqual(open.events.at(-1), {
+		event: "done",
+		conclusion: "success",
+		stage: "live",
+		sha: NEWER.slice(0, 10),
+		open_issues: ["#317", "o/other#4"],
+		next: "gh issue close 317 -R o/r && gh issue close 4 -R o/other",
+	});
+	assert.equal(open.requests.filter((r) => r.path === "graphql").length, 1);
+
+	const closed = landed(closes([linkedIssue(9, "CLOSED"), linkedIssue(10, "CLOSED")]));
+	assert.equal(await main(["-R", "o/r", "--pr", "5", "--until", "live"], closed.world), 0);
+	assert.deepEqual(closed.events.at(-1), { event: "done", conclusion: "success", stage: "live", sha: NEWER.slice(0, 10) });
+
+	const refused: Record<string, Reply> = {
+		"a 403": { status: 403, body: { message: "Resource not accessible by integration" } },
+		"an error in a 200": {
+			body: {
+				data: { repository: { pullRequest: null } },
+				errors: [{ type: "FORBIDDEN", message: "Resource not accessible by personal access token" }],
+			},
+		},
+	};
+	for (const [name, reply] of Object.entries(refused)) {
+		const github = landed(reply);
+		assert.equal(await main(["-R", "o/r", "--pr", "5", "--until", "live"], github.world), 0, name);
+		const last = github.events.at(-1) as Json;
+		assert.equal(last.conclusion, "success", name);
+		assert.equal(last.open_issues, undefined, name);
+		assert.match(String(last.why), /could not check the linked issues/, name);
+	}
+
+	const release = landed(closes([linkedIssue(317, "OPEN")]), { ...mergedPull, base: { ref: "release", repo: { default_branch: "main" } } });
+	assert.equal(await main(["-R", "o/r", "--pr", "5", "--until", "merged"], release.world), 0);
+	assert.equal((release.events.at(-1) as Json).open_issues, undefined);
+	assert.equal(release.requests.filter((r) => r.path === "graphql").length, 0);
+});
+
+test("asked on a merged pull request, the status names the linked issues still open, and the close command only once live", async () => {
+	const open = closes([linkedIssue(317, "OPEN")]);
+	const passed = landed(open, mergedPull, 600);
+	assert.equal(await main(["-R", "o/r", "--pr", "5", "--status"], passed.world), 0);
+	assert.deepEqual((passed.events.at(-1) as Json).open_issues, ["#317"]);
+	assert.equal((passed.events.at(-1) as Json).next, "gh issue close 317 -R o/r");
+
+	const running = landed(open);
+	assert.equal(await main(["-R", "o/r", "--pr", "5", "--status"], running.world), 0);
+	assert.deepEqual((running.events.at(-1) as Json).open_issues, ["#317"]);
+	assert.equal("next" in (running.events.at(-1) as Json), false);
 });
 
 test("a stage that ran for more than five minutes is not given up in the moment its last run ends", async () => {

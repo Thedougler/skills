@@ -179,6 +179,24 @@ test("asked later, a reverted change is not live, and the others are, also when 
 	assert.deepEqual((await forge.ask("--sha", "d4753dbddcb86d411397dc13fb3ceaab124bffa0", "--status")).last.pr, 6);
 });
 
+test("a pull request that goes live names the issues its body closes that are still open", async () => {
+	const pulled = recorded.pulls.find((p) => p.number === 5) as Json;
+	const issue = (number: number, state: string, over: Json = {}) => ({ number, state, pull_request: null, ...over });
+	const issues: Record<string, Json> = {
+		"issues/12": issue(12, "open"),
+		"issues/13": issue(13, "closed"),
+		"issues/14": issue(14, "open", { pull_request: { merged: false } }),
+		"issues/15": issue(15, "open"),
+	};
+	const forge = forgejo(AFTER, {
+		over: (path) => (path === "pulls/5" ? { ...pulled, body: "Closes #12, fixes #13, closes #16 and resolves #14. A hot-fix #15, not `Closes #15`." } : issues[path]),
+	});
+	const { exit, last } = await forge.ask("--pr", "5", "--until", "live");
+	assert.equal(exit, 0);
+	assert.deepEqual([last.open_issues, last.next], [["#12"], "fgj issue close 12 -R git.example.org/o/r"]);
+	assert.equal(last.why, "could not check the linked issues: #16");
+});
+
 test("the rollout waits for each Kustomization, by the cluster that follows the repository or by the commits before", async () => {
 	const early = "2026-12-28T17:51:50-07:00"; // The last commit is promoted, and Flux has not reported on it.
 	const waiting = await forgejo(early).ask("--pr", "7", "--status");

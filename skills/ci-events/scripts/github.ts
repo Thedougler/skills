@@ -1,7 +1,7 @@
 // GitHub REST docs this follows, on docs.github.com: /rest/using-the-rest-api/best-practices-for-using-the-rest-api
 // (conditional requests, serial requests, x-poll-interval, repeated errors) and
 // /rest/using-the-rest-api/troubleshooting-the-rest-api (x-accepted-github-permissions).
-/** GitHub's REST API, one request at a time, within the limits every other user of the login shares. */
+/** GitHub's REST API, and GraphQL for what REST leaves out, one request at a time, within the limits every other user of the login shares. */
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { Limits } from "./limits.ts";
@@ -43,6 +43,29 @@ export const github = (env: World["env"]): Forge => ({
 	api: env.GITHUB_API_URL ?? "https://api.github.com",
 	login: "run `gh auth login`, or set GH_TOKEN to a valid token",
 });
+
+/** An issue that a pull request closes: by a closing keyword in its description, or by a link. */
+export interface LinkedIssue {
+	repo: string;
+	number: number;
+	/** Null when this login can't read it. */
+	open: boolean | null;
+}
+
+/** REST has no answer to this. Context7: /github/docs, "linking a pull request to an issue", "GraphQL rate limits" */
+const LINKED = `query($owner: String!, $name: String!, $number: Int!) {
+	repository(owner: $owner, name: $name) {
+		pullRequest(number: $number) { closingIssuesReferences(first: 100) { nodes { number state repository { nameWithOwner } } } }
+	}
+}`;
+interface Linked {
+	data?: {
+		repository: {
+			pullRequest: { closingIssuesReferences: { nodes: { number: number; state: string; repository: { nameWithOwner: string } }[] } };
+		};
+	};
+	errors?: { message: string }[];
+}
 
 /** The server refused a request for good. */
 export class HttpError extends Error {
@@ -161,8 +184,10 @@ export class Api {
 		return this.#limits.paced(interval);
 	}
 
-	async #fetch(url: string, headers: Record<string, string>): Promise<{ response: Response; text: string }> {
-		const what = `GET ${url.replace(`${this.#base}/`, "")}`;
+	/** Ask with GET, or with POST when there is a `body`. */
+	async #fetch(url: string, headers: Record<string, string>, body?: string): Promise<{ response: Response; text: string }> {
+		const method = body === undefined ? "GET" : "POST";
+		const what = `${method} ${url.replace(`${this.#base}/`, "")}`;
 		let reported = false;
 		for (;;) {
 			await this.#turn();
@@ -170,6 +195,8 @@ export class Api {
 			let failure: string;
 			try {
 				const response = await this.#world.fetch(url, {
+					method,
+					body,
 					headers: {
 						accept: "application/vnd.github+json",
 						authorization: `Bearer ${this.#token}`,
@@ -276,6 +303,19 @@ export class Api {
 			url = next;
 		}
 		return items;
+	}
+
+	/** The issues that a pull request closes. */
+	async linkedIssues(pr: string): Promise<LinkedIssue[]> {
+		const [owner, name] = this.repo.split("/");
+		// A GitHub Enterprise Server has REST at /api/v3 and GraphQL at /api/graphql.
+		const url = `${this.#base.replace(/\/v3$/, "")}/graphql`;
+		const { response, text } = await this.#fetch(url, {}, JSON.stringify({ query: LINKED, variables: { owner, name, number: Number(pr) } }));
+		const { data, errors }: Linked = JSON.parse(text);
+		// GraphQL refuses with a status of 200.
+		if (errors || !data) throw new HttpError("POST graphql", response.status, errors?.[0]?.message ?? "no data", null);
+		const { nodes } = data.repository.pullRequest.closingIssuesReferences;
+		return nodes.map(({ number, state, repository }) => ({ repo: repository.nameWithOwner, number, open: state === "OPEN" }));
 	}
 
 	/** A text body, such as a log; GitHub redirects to where it is stored. */
