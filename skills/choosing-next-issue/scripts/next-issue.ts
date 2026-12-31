@@ -10,12 +10,15 @@ const HELP = `Usage: next-issue
 Picks the open Forgejo issue to do next in the repository of the current directory.
 It takes the issues labelled ready-for-agent that no open issue blocks, and omp's model role "judge" chooses among them.
 
+An issue whose pull request is merged counts as done, also while it is still open.
+
 Prints one line of JSON: the issue, or false when there is none (the judge isn't called).
-Exits 0 for both, and 1 on an error.
+Exits 0 with an issue, 1 with false, and 2 on an error.
 
 Examples:
   next-issue            {"number":7,"title":"...","url":"https://...","confidence":0.8}
   next-issue | jq .number
+  /loop --while next-issue /skill:choosing-next-issue     in omp: one issue after another, until none is left
 `;
 
 // The state of an issue that an agent can finish without asking: docs/agents/software-factory.md, "File an issue".
@@ -34,6 +37,11 @@ const CONTEXT_BUDGET = 16_000;
 type Label = { name: string; description: string };
 type Issue = { number: number; title: string; body: string; url: string; labels: Label[] };
 type Dependency = { number: number; state: string; repository: { full_name: string } };
+type PullRequest = { body: string | null; merged_at: string | null };
+type TimelineEvent = { type: string; created_at: string };
+
+// The words that close an issue: https://forgejo.org/docs/latest/user/linked-references/
+const CLOSES = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+#(\d+)/gi;
 
 const has = (issue: Issue, label: string) => issue.labels.some(({ name }) => name === label);
 const priorities = (issue: Issue) => issue.labels.filter(({ name }) => PRIORITY.test(name));
@@ -66,9 +74,32 @@ function repositoryContext(): Record<string, string> {
 	return Object.fromEntries(shorten(texts, CONTEXT_BUDGET).map((text, index) => [names[index], text]));
 }
 
+async function pages<T>(path: string): Promise<T[]> {
+	const { stdout } = await runAsync("fgj", ["api", "--paginate", "--slurp", path], { maxBuffer: 64 * 1024 * 1024 });
+	return (JSON.parse(stdout) as (T[] | null)[]).flatMap((page) => page ?? []);
+}
+
 async function openBlockers(repo: string, issue: Issue): Promise<Dependency[]> {
-	const { stdout } = await runAsync("fgj", ["api", "--paginate", "--slurp", `repos/${repo}/issues/${issue.number}/dependencies`]);
-	return (JSON.parse(stdout) as Dependency[][]).flat().filter((blocker) => blocker.state === "open");
+	const dependencies = await pages<Dependency>(`repos/${repo}/issues/${issue.number}/dependencies`);
+	return dependencies.filter((blocker) => blocker.state === "open");
+}
+
+/** The open issues that a merged pull request closes. They stay open until the change is live, unless someone reopens them. */
+async function mergedIssues(repo: string, open: Issue[]): Promise<Set<number>> {
+	const { stdout } = await runAsync("fgj", ["api", `repos/${repo}/pulls?state=closed&sort=recentupdate&limit=50`], { maxBuffer: 64 * 1024 * 1024 });
+	const mergedAt = new Map<number, number>();
+	for (const { body, merged_at } of JSON.parse(stdout) as PullRequest[]) {
+		if (!merged_at) continue;
+		for (const [, number] of (body ?? "").matchAll(CLOSES)) {
+			mergedAt.set(Number(number), Math.max(mergedAt.get(Number(number)) ?? 0, Date.parse(merged_at)));
+		}
+	}
+	const merged = open.filter(({ number }) => mergedAt.has(number));
+	const reopened = await Promise.all(merged.map(async ({ number }) => {
+		const events = await pages<TimelineEvent>(`repos/${repo}/issues/${number}/timeline`);
+		return events.some(({ type, created_at }) => type === "reopen" && Date.parse(created_at) > (mergedAt.get(number) ?? 0));
+	}));
+	return new Set(merged.filter((_, index) => !reopened[index]).map(({ number }) => number));
 }
 
 /** How many open issues wait for this one, directly or through others, by priority. A group counts only as a way to others. */
@@ -134,10 +165,13 @@ async function judge(repo: string, issues: Issue[], dependents: Map<number, Issu
 
 async function nextIssue() {
 	const repo = JSON.parse(run("fgj", ["repo", "view", "--json", "nameWithOwner"])).nameWithOwner as string;
-	const open = JSON.parse(run("fgj", ["issue", "list", "-L", "0", "--json", "number,title,body,url,labels"])) as Issue[];
-	if (!open.some((issue) => has(issue, READY))) return false;
+	const listed = JSON.parse(run("fgj", ["issue", "list", "-L", "0", "--json", "number,title,body,url,labels"])) as Issue[];
+	if (!listed.some((issue) => has(issue, READY))) return false;
 
-	const blockers = await Promise.all(open.map((issue) => openBlockers(repo, issue)));
+	const merged = await mergedIssues(repo, listed);
+	const open = listed.filter(({ number }) => !merged.has(number));
+	const blockers = (await Promise.all(open.map((issue) => openBlockers(repo, issue)))).map((found) =>
+		found.filter(({ number, repository }) => repository.full_name !== repo || !merged.has(number)));
 	const issues = open.filter((issue, index) => has(issue, READY) && blockers[index].length === 0);
 	if (issues.length === 0) return false;
 
@@ -158,12 +192,14 @@ if (args.includes("--help") || args.includes("-h")) {
 	process.stdout.write(HELP);
 } else if (args.length > 0) {
 	console.error(`next-issue: unknown argument ${args[0]}\n\n${HELP}`);
-	process.exitCode = 1;
+	process.exitCode = 2;
 } else {
 	try {
-		console.log(JSON.stringify(await nextIssue()));
+		const issue = await nextIssue();
+		console.log(JSON.stringify(issue));
+		process.exitCode = issue ? 0 : 1;
 	} catch (error) {
 		console.error(`next-issue: ${error instanceof Error ? error.message : error}`);
-		process.exitCode = 1;
+		process.exitCode = 2;
 	}
 }
