@@ -1,18 +1,18 @@
 ---
 name: fable-deslop
-description: "Deletion-first patch minimization. Build grounded review context with the RepoPrompt CE context builder, review it with two independent Oracle lanes, then adjudicate every finding against repository and upstream evidence. Use for /skill:fable-deslop, shrinking an oversized PR, or a deletion-first review before implementation."
+description: "Deletion-first patch minimization. Build grounded review context with the RepoPrompt CE context builder, review it with two independent Oracle lanes, then adjudicate every finding against repository and upstream evidence. Use for /skill:fable-deslop, shrinking an oversized PR, or a deletion-first review before coding."
 disable-model-invocation: true
 ---
 
 # Fable deslop
 
-Turn a large patch into the smallest coherent root-cause change. One `oracle_send` runs every configured Oracle lane on the same published context, so the two reviews are independent by construction. You adjudicate; the lanes advise.
+Turn a large patch into the smallest coherent root-cause change. One `oracle_send` runs every configured Oracle lane on the same published context, so the two reviews are independent by construction. The lanes advise, and you adjudicate.
 
 ## Brown-field rule
 
-Correctness is necessary but does not excuse over-editing. Compare the patch with the pre-change code, not an imagined ideal implementation. Preserve existing logic, control flow, names, validation, comments, and formatting unless the requested behavior requires changing them. Deletion and simplification are not wins by themselves. Unnecessary simplification is structural divergence too.
+Correctness is necessary but does not excuse over-editing. Compare the patch with the pre-change code, not an imagined ideal version. Preserve existing logic, control flow, names, validation, comments, and formatting unless the requested behavior requires changing them. Deletion and simplification are not wins by themselves. Unnecessary simplification is structural divergence too.
 
-Source: [Coding Models Are Doing Too Much](https://nrehiew.github.io/blog/minimal_editing/)
+The source is [Coding Models Are Doing Too Much](https://nrehiew.github.io/blog/minimal_editing/).
 
 ## Transport
 
@@ -22,7 +22,7 @@ Every `rpce-cli` invocation is its own connection and starts unbound, so chain t
 rpce-cli -e 'bind_context op=bind working_dirs="<repo>" create_if_missing=true && <command>'
 ```
 
-An unbound call fails with "Multiple RepoPrompt windows detected" whenever more than one window is open. Use the JSON form `call <tool> {"op":"…"}` for any argument holding arrays, quotes, or newlines; the `key=value` shorthand silently drops array arguments in chained commands.
+An unbound call fails with "Multiple RepoPrompt windows detected" whenever more than one window is open. Use the JSON form `call <tool> {"op":"…"}` for any argument with arrays, quotes, or newlines. The `key=value` shorthand silently drops array arguments in chained commands.
 
 ## Process
 
@@ -59,7 +59,7 @@ Sending the selection to an Oracle forwards it to that lane's provider. Explicit
 
 ### 4. Publish the context
 
-`context_builder` is what publishes a selection to the tab. A `manage_selection` call against a tab with no published selection mutates a cache the Oracle never sees: the lanes then answer confidently about nothing. Build first, name the bundle in the instructions:
+`context_builder` is what publishes a selection to the tab. A `manage_selection` call against a tab with no published selection mutates a cache the Oracle never sees: the lanes then answer confidently about nothing. Build first, and give the bundle's path in the instructions:
 
 ```bash
 rpce-cli -e 'bind_context op=bind working_dirs="<repo>" && context_builder instructions="Reviewing <patch scope>. Select tmp/fable-deslop-patch.diff, every file it changes, their callers and tests."'
@@ -71,9 +71,9 @@ Then add anything it missed and confirm what is published:
 rpce-cli -e 'bind_context op=bind working_dirs="<repo>" && call manage_selection {"op":"add","paths":["tmp/fable-deslop-patch.diff"],"strict":true,"view":"files"}'
 ```
 
-The selection must list the bundle and every file needed to judge a changed line before you send. An empty selection, or one missing the patch, means the publish did not land: re-run `context_builder` naming the missing paths. Freeze the selection here; both lanes must review the same bytes.
+The selection must list the bundle and every file needed to judge a changed line before you send. An empty selection, or one missing the patch, means the publish did not land: re-run `context_builder` once with the missing paths in its instructions. If the patch is still missing, stop and report that the review did not run. Freeze the selection here, because both lanes must review the same bytes.
 
-`git diff --artifacts` publishes a snapshot and normally auto-selects it, but it can report "the exact Git-data root could not be loaded" and select nothing. The written patch file is the reliable path; treat artifacts as a bonus and verify.
+`git diff --artifacts` publishes a snapshot and normally auto-selects it, but it can report "the exact Git-data root could not be loaded" and select nothing. The written patch file is the reliable path. Treat artifacts as a bonus and verify them.
 
 ### 5. Review with every lane
 
@@ -83,11 +83,11 @@ Send the shared prompt from `skill://fable-deslop/references/review-prompt.md` o
 rpce-cli -e 'bind_context op=bind working_dirs="<repo>" && call oracle_send {"message":"<shared review prompt>","new_chat":true,"mode":"review","export_response":true}'
 ```
 
-One send fans out to the primary lane plus every additional configured Oracle, each answering independently on the identical selection. Do not feed one lane's review to another; a follow-up through any lane's chat ID re-runs all of them.
+One send goes to the primary lane plus every additional configured Oracle, each answering independently on the identical selection. Do not feed one lane's review to another. A follow-up through any lane's chat ID re-runs all of them.
 
-- `oracle_utils op=models` lists the lane the current chat model serves. `app_settings op=get key=models.additional_oracle_models` tells you whether a second lane exists at all. One lane means one review: say so in the report rather than presenting a single opinion as agreement.
-- `model` overrides the primary lane only, only with `new_chat: true`, and only with a RepoPrompt model-preset ID. Preset IDs are provider-qualified and differ per installation, so read them from the installation's configured models instead of assuming one. A bare model name or an agent ID from `agent_manage op=list_agents` is rejected with "Model preset … was not found", and a provider without credentials fails the whole send with "Oracle lane N uses unavailable model". Override only when the user names a reviewer; the configured lanes are the default.
-- `export_response: true` writes every lane to one file under `<repo>/prompt-exports/oracle-review-<timestamp>-<id>.md`. Read it through the `End of Oracle group` marker; a missing marker or lane means a truncated review, not a clean one.
+- `oracle_utils op=models` lists the lane the current chat model serves. `app_settings op=get key=models.additional_oracle_models` tells you whether a second lane exists at all. With one lane there is one review. Say so in the report rather than presenting one opinion as agreement.
+- `model` overrides the primary lane only, only with `new_chat: true`, and only with a RepoPrompt model-preset ID. Preset IDs are provider-qualified and differ per installation, so read them from the installation's configured models instead of assuming one. A bare model name or an agent ID from `agent_manage op=list_agents` is rejected with "Model preset … was not found", and a provider without credentials fails the whole send with "Oracle lane N uses unavailable model". Override only when the user names a reviewer. The configured lanes are the default.
+- `export_response: true` writes every lane to one file under `<repo>/prompt-exports/oracle-review-<timestamp>-<id>.md`. Read it through the `End of Oracle group` marker. A missing marker or lane means that the review was truncated.
 
 A provider, context, or empty-response failure is not a review. Retry once when safe, then continue with the lanes that completed and report the missing comparison.
 
@@ -114,12 +114,12 @@ Return:
 2. Evidence, including upstream URLs and live probes
 3. Lane comparison and adjudicated disagreements, naming each lane's model
 4. File-by-file `KEEP` / `DELETE/REVERT` / `SHRINK` assessment
-5. Ranked implementation steps
+5. Ranked steps to make the change
 6. Tests to keep, remove, or combine
 7. Current and target patch footprint
 8. Risks and follow-ups
 9. Exact validation commands
 
-Apply edits only when the user asks for implementation, and give whoever implements it the adjudicated plan, not raw lane output. Save the plan under the repository's planning convention only when the user asks. Then delete the bundle under `tmp/` and the Oracle exports this run created.
+Apply edits only when the user asks for them, and give whoever makes them the adjudicated plan, not raw lane output. Save the plan under the repository's planning convention only when the user asks. Then delete the bundle under `tmp/` and the Oracle exports this run created.
 
 Another agent must be able to execute the plan without rediscovering scope, authority, deletions, or verification.
