@@ -250,7 +250,8 @@ export class Runs {
 		}
 		if (passed(job.conclusion) || job.conclusion === "cancelled" || this.#report.told(`job:${job.id}`)) return;
 		const { log, ...why } = await this.#diagnose(job);
-		const fields = { job: job.name, id: job.id, run: run.id, sha: short(run.head_sha), ...why, log };
+		// The long `cause` comes after the rest: a harness that cuts the line, as omp does at 768 bytes, still passes on `log` and `tasks`.
+		const fields = { job: job.name, id: job.id, run: run.id, sha: short(run.head_sha), log, ...why };
 		await this.#report.tell(`job:${job.id}`, "job_failed", fields, `${job.name} failed${log ? ` (${log})` : ""}`);
 	}
 

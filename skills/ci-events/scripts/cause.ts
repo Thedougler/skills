@@ -11,6 +11,8 @@ const TRAILER =
 const TASK_FAILED = /^(?:ERROR\b|exited with (?:status|code) [1-9])/;
 /** One line per failed test, as test runners print at the end. */
 const SUMMARY = /^(?:FAILED|ERROR) \S+(?:::| - )|^FAIL:? \S|^--- FAIL: |^\s*[✘✖×●] (?!\d)|^not ok \d|^test .* \.\.\. FAILED/;
+/** A program's own error message, as pytest quotes it from the output that a failed assertion holds: it says why the summary's test failed. */
+const QUOTED = /^E {2,}\[?(?:error|fatal)\]?:/i;
 const ERROR =
 	/(?:^|[\s[(:])(?:error|fatal|panic|exception|failed|fail|failure)(?:\[[\w-]+\])?(?:[\s:\])]|$)|\w(?:Error|Exception)\b|^E {2,}|panicked at|\b[1-9]\d* (?:errors?|failures?|violations?)\b|command not found|No such file|Permission denied|would reformat|timed out/i;
 /** A count of nothing, or a line about failure that is not one. */
@@ -71,12 +73,14 @@ export function cause(log: string, step: StepTimes | undefined, most: number): C
 	const labels = new Set(lines.map((line) => line.label).filter(Boolean));
 	const failed = new Set(lines.filter((line) => line.label && TASK_FAILED.test(line.bare)).map((line) => line.label));
 	const tasks = labels.size > 1 ? [...failed] : [];
-	const texts = (tasks.length > 0 ? lines.filter((line) => failed.has(line.label)) : lines)
-		.filter((line) => /[\p{L}\p{N}]/u.test(line.bare) && !TRAILER.test(line.bare))
-		// One failed task is named once, in `tasks`.
-		.map((line) => (tasks.length === 1 ? line.bare : line.text).slice(0, LONGEST));
+	const own = (tasks.length > 0 ? lines.filter((line) => failed.has(line.label)) : lines).filter(
+		(line) => /[\p{L}\p{N}]/u.test(line.bare) && !TRAILER.test(line.bare),
+	);
+	// One failed task is named once, in `tasks`.
+	const texts = own.map((line) => (tasks.length === 1 ? line.bare : line.text).slice(0, LONGEST));
 
-	const picked = new Set<string>(texts.filter((text) => SUMMARY.test(text)));
+	const quoted = texts[own.findIndex((line) => QUOTED.test(line.bare))];
+	const picked = new Set<string>([...(quoted ? [quoted] : []), ...texts.filter((text) => SUMMARY.test(text))]);
 	texts.forEach((text, i) => {
 		if (!ERROR.test(text) || FINE.test(text)) return;
 		for (const near of texts.slice(i, i + 1 + LINES_AFTER)) picked.add(near);

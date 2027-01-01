@@ -259,6 +259,46 @@ test("a failed job on Forgejo has its cause from Loki, which gets no login, and 
 	assert.deepEqual(new Set(loki.requests.filter(({ url }) => url.startsWith("http://loki.")).map(({ login }) => login)), new Set([null]));
 });
 
+test("a failed job's line that is cut at 768 bytes still has its log, its tasks and the error that explains it", async () => {
+	// From a job whose tests failed because a playbook they ran could not load a module.
+	const explains = "E               [ERROR]: couldn't resolve module/action 'kubernetes.core.k8s_info'. This often indicates a misspelling, missing collection, or incorrect module path.";
+	const summary =
+		"FAILED scripts/test_k3s_nodes.py::ClusterInitOnlyOnExplicitFirstInstall::test_cluster_init_runs_only_on_an_explicit_first_install - AssertionError: 4 != 0 : exit code 4";
+	const printed = [
+		"[lint:yaml] 212 files checked",
+		"[lint:test] >               self.assertRegex(outcome.out, r\"fatal: \\[s[12]\\]\", outcome.text)",
+		"[lint:test] E               AssertionError: Regex didn't match: 'fatal: \\\\[s[12]\\\\]' not found in \"_ssh_agent.py:17: CryptographyDeprecationWarning: DSA is deprecated\"",
+		"[lint:test] E               _ssh_agent.py:17: CryptographyDeprecationWarning: DSA is deprecated and support will be removed in a future release.",
+		`[lint:test] ${explains}`,
+		"[lint:test] E               Origin: /tmp/k3s-nodes-a/tasks/k3s-nhc-resume.yml:22:7",
+		"[lint:test] scripts/test_k3s_nodes.py:362: AssertionError",
+		`[lint:test] ${summary}`,
+		"[lint:test] exited with status 1",
+		"[lint:test] ERROR task failed",
+	];
+	const failure = async (lines: string[]) => {
+		const loki = forgejo(AFTER, {
+			env: { LOKI_URL: "http://loki.example.org" },
+			over: (path) => {
+				if (path !== "http://loki.example.org") return;
+				const log = ["[ci/checks] ⭐ Run Main scripts/ci-run $TASKS", ...lines.map((line) => `[ci/checks]   | ${line}`), "[ci/checks]   ❌  Failure - Main scripts/ci-run $TASKS", "[ci/checks] 🏁  Job failed"];
+				return { data: { result: [{ stream: { k8s_pod_name: "runner-1" }, values: log.map((text, i) => [String(1e18 + i * 1000), text]).reverse() }] } };
+			},
+		});
+		await loki.ask("--run", "9");
+		return loki.events.find(({ event }) => event === "job_failed") as Json;
+	};
+
+	const one = await failure(printed);
+	assert.deepEqual(one.cause.slice(0, 2), [explains, summary]);
+	const arrives = JSON.stringify(one).slice(0, 768);
+	assert.ok(one.log && arrives.includes(JSON.stringify(one.log)), arrives);
+	assert.ok(arrives.includes('"tasks":["lint:test"]'), arrives);
+
+	const two = await failure([...printed, "[lint:yaml] ERROR task failed"]);
+	assert.equal(two.cause[0], `[lint:test] ${explains}`);
+});
+
 test("a job that waits for a runner on Forgejo is told, and one that waits for another job is not", async () => {
 	const forge = forgejo("2026-12-28T17:43:34-07:00");
 	const { last } = await forge.ask("--pr", "6", "--status");
