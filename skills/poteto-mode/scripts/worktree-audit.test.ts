@@ -55,7 +55,7 @@ beforeAll(() => {
 	// Stub the PR CLIs so the audit never reaches a real remote.
 	stubBin = join(root, "bin");
 	mkdirSync(stubBin);
-	for (const cli of ["origin", "gh"]) {
+	for (const cli of ["origin", "gh", "fgj"]) {
 		const path = join(stubBin, cli);
 		writeFileSync(path, "#!/bin/sh\nexit 1\n");
 		chmodSync(path, 0o755);
@@ -119,6 +119,18 @@ test("buckets worktrees by deletion-gating state", () => {
 	expect(rows.get(clean)?.LOCKED).toBe("-");
 	expect(rows.get(clean)?.MERGED).toBe("YES");
 	expect(rows.get(clean)?.BUCKET).toBe("safe");
+});
+
+test("holds a worktree whose open PR is on Forgejo", () => {
+	const open = addWorktree("forgejo-wt");
+	const fgj = join(stubBin, "fgj");
+	writeFileSync(fgj, `#!/bin/sh\necho '[{"number":7,"state":"OPEN","headRefName":"forgejo-wt"}]'\n`);
+
+	const { rows } = runAudit();
+	writeFileSync(fgj, "#!/bin/sh\nexit 1\n");
+
+	expect(rows.get(open)?.PR).toBe("#7/open");
+	expect(rows.get(open)?.BUCKET).toBe("hold-open-pr");
 });
 
 test("a lock without a reason reports yes and holds", () => {
