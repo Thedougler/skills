@@ -124,7 +124,7 @@ Done when every high-risk claim is either proven by running it or marked unprove
 Write the foundation into the repo:
 
 - `docs/foundation.md` from [FOUNDATION-FORMAT.md](FOUNDATION-FORMAT.md): the index of the whole foundation.
-- One ADR per one-way-door decision and per confirmed hard constraint, in `docs/adr/`. Two-way doors get only a line in the foundation doc. When an existing ADR covers the topic, correct it as [ADR-FORMAT.md](ADR-FORMAT.md#changed-decisions) says, also where another skill asks for a new one.
+- One ADR per one-way-door decision and per confirmed hard constraint, in `docs/adr/`. Two-way doors get only a line in the foundation doc. When an existing ADR covers the topic, correct it where it stands.
 - Domain terms surfaced in the interview, in `GLOSSARY.md`.
 
 Step 10 points every later session at these files.

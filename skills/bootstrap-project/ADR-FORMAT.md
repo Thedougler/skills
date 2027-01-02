@@ -1,8 +1,10 @@
 # ADR format
 
-Use the template here only when the "domain-modeling" skill is unavailable. Its format is the same. [Changed decisions](#changed-decisions) applies either way.
+Use this only when the "domain-modeling" skill is unavailable. Its format is the same, and it also says how to merge pages.
 
-ADRs live in `docs/adr/`, numbered in sequence: `0001-slug.md`, `0002-slug.md`. Scan for the highest number and add one. Create the folder when the first ADR is written.
+An ADR is a current, living document on one topic.
+
+ADRs live in `docs/adr/`, numbered in sequence: `0001-slug.md`, `0002-slug.md`. Add a page, with the next number, only for a topic that the existing pages don't cover. Create the folder when the first ADR is written.
 
 ## Template
 
@@ -28,4 +30,4 @@ A decision gets one when it is hard to reverse, a future reader would wonder why
 
 ## Changed decisions
 
-When a decision changes, correct the ADR of its topic where it stands, so that it reads as if written today, and list the old approach under its Considered Options with why it was dropped. Add an ADR only for a topic that none covers. Git keeps the history.
+When a decision changes, rewrite the page of its topic where it stands, as if written today. Correct every doc, comment and open issue that repeats the old decision in the same change. List the old approach under **Considered Options** only when its reason still helps. Git has the history.

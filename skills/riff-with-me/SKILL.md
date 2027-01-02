@@ -95,7 +95,7 @@ Check it against every thread before you show it. It's ready when someone who mi
 
 Then wait: build or act on nothing until the user confirms the design. The only things made before that are a prototype or a research file they said yes to.
 
-Once they confirm, save the design to a file if they want to keep it, where the project keeps such documents. In a project, write the settled terms to the glossary, and offer an ADR for each decision that `domain-modeling` says deserves one. Then recommend the [next step](#next-step) and let the user decide whether to take it.
+Once they confirm, save the design to a file if they want to keep it, where the project keeps such documents. In a project, write the settled terms to the glossary, and offer to correct or add an ADR for each decision that `domain-modeling` says deserves one. Then recommend the [next step](#next-step) and let the user decide whether to take it.
 
 ## Next step
 
