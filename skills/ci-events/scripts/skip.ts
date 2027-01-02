@@ -1,7 +1,7 @@
 /** Read the `paths-ignore` filter of a project's ci.yml, without inferring that a workflow it can't read skips CI. */
 import { type Api, optional } from "./github.ts";
 
-interface ChangedFile {
+export interface ChangedFile {
   filename: string;
   status: string;
   previous_filename?: string;
@@ -23,7 +23,7 @@ function matcher(pattern: string): RegExp {
 }
 
 /** The paths that alone start no run of `event` on `branch`; null when the workflow is not one that this can read. */
-function ignored(
+export function ignored(
   workflow: string,
   event: "push" | "pull_request",
   branch: string,
