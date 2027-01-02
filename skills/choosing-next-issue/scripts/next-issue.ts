@@ -339,7 +339,7 @@ async function best(
   const judged = await Promise.all(
     candidates.map(async (candidate, index) => {
       const answers = await judge.ask(states[index], questions);
-      const { issue, facts, waiting } = candidate;
+      const { issue, waiting } = candidate;
       return {
         candidate,
         serves: !focus || answers.focus.noul > 0.5,
