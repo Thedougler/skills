@@ -11,7 +11,7 @@ const LIMIT = 60_000;
 const HELP = `Usage: next-issue [--focus <text>]
 
 Picks the open Forgejo issue to do next in the repository of the current directory, without asking anyone.
-It takes the issues labelled ready-for-agent that no open issue blocks. omp's model role "judge" scores each of them:
+It takes the issues labelled ready-for-agent that nobody has claimed and no open issue blocks. omp's model role "judge" scores each of them:
   benefit     what the people who use the product gain
   direction   how directly it continues the work that the latest commits on the default branch show
   harm        whether something is broken or at risk now
@@ -44,6 +44,8 @@ Examples:
 
 // The state of an issue that an agent can finish without asking: docs/agents/software-factory.md, "File an issue".
 const READY = "ready-for-agent";
+// Somebody works on it. A claim can be made without taking the other state away.
+const CLAIMED = "in-progress";
 // A failing check on the default branch, which every pull request waits for.
 const BLOCKS = "blocks-merging";
 // Groups other issues, and closes with the last of them.
@@ -399,7 +401,10 @@ async function nextIssue(focus: string) {
   );
   const of = (issue: Issue) => dependencies.get(issue.number) ?? [];
   const ready = open.filter(
-    (issue) => has(issue, READY) && of(issue).every(({ done }) => done),
+    (issue) =>
+      has(issue, READY) &&
+      !has(issue, CLAIMED) &&
+      of(issue).every(({ done }) => done),
   );
   if (ready.length === 0) return false;
 
