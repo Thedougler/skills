@@ -98,6 +98,8 @@ class NotFound extends Error {}
 const MINUTE = 60_000;
 /** How long a draft whose changes were approved is still the review's own. The factory made it ready 34 to 74 s after the approval on four pull requests. */
 const READIED = 5 * MINUTE;
+/** How long after a merge its run may not show yet. Both servers make it with the push, so this outlasts only a slow moment. */
+const STARTS = 5 * MINUTE;
 /** How many commits of the deploy branch are searched for what Flux said last. */
 const SEARCHED = 30;
 const CONFIG = ".github/ci-events.json";
@@ -568,6 +570,13 @@ class Watch {
           runs: 0,
           skipped: true,
           why: "CI is skipped by its paths-ignore filter; no deploy needed",
+        };
+      if (this.#world.now() - Date.parse(at) > STARTS)
+        return {
+          is: "passed",
+          sha,
+          runs: 0,
+          why: `the merge started no run on ${branch}`,
         };
       return {
         is: "pending",

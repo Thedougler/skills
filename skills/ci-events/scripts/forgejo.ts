@@ -125,6 +125,22 @@ const LOG_LATE = 30 * SECOND;
 /** The runner starts before its job, and its clock is not Loki's. A shorter time makes Loki read less. */
 const LOG_MARGIN = 60 * SECOND;
 
+/** The issues that a description closes, each once. One without a name before its number is of `repo`. */
+export function closing(
+  body: string,
+  repo: string,
+): { repo: string; number: number }[] {
+  const issues = new Map<string, { repo: string; number: number }>();
+  for (const [, named = repo, number] of body
+    .replace(INERT, "")
+    .matchAll(CLOSES))
+    issues.set(`${named}#${number}`.toLowerCase(), {
+      repo: named,
+      number: Number(number),
+    });
+  return [...issues.values()];
+}
+
 const zulu = (time: string) =>
   new Date(time).toISOString().replace(/\.\d+Z$/, "Z");
 /** Forgejo writes a time that has not come as the start of 1970. */
@@ -282,16 +298,8 @@ export class Forgejo extends Api {
       `pulls/${pr}`,
       0,
     );
-    const issues = new Map<string, { repo: string; number: number }>();
-    for (const [, repo = this.repo, number] of body
-      .replace(INERT, "")
-      .matchAll(CLOSES))
-      issues.set(`${repo}#${number}`.toLowerCase(), {
-        repo,
-        number: Number(number),
-      });
     return Promise.all(
-      [...issues.values()].map(async ({ repo, number }) => {
+      closing(body, this.repo).map(async ({ repo, number }) => {
         const issue = await optional(
           this.#native<{ state: string; pull_request: object | null }>(
             repo,

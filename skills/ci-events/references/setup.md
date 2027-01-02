@@ -6,6 +6,8 @@
 
 A change that the `paths-ignore` list of the project's `ci.yml` covers entirely, and that has no push run, doesn't deploy. It ends with `stage: "live"`, and `why` says that CI was skipped.
 
+If a merge hasn't started a run on the default branch after 5 minutes, as in a project without workflows, the watch goes on to the next stage.
+
 The file takes one of two forms. Both read the cluster with `kubectl` and its current context, except the Flux form on Forgejo, which reads commit statuses. Without access to the cluster, the watch ends at the last stage it can see and says so.
 
 ### Flux applies the repository
