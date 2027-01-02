@@ -56,7 +56,7 @@ Derive each area from the goal and the decided stack, and where an area doesn't 
 - the commands from **Commands** below, including how to run one test
 - conventions and traps the code doesn't show
 - pointers, each with when to follow it: `docs/foundation.md` and the ADRs before changing the stack or architecture, and `GLOSSARY.md` for domain terms
-- the rule that a recorded decision changes through a new ADR
+- the rule that a changed decision is corrected in the ADR of its topic, and that only a topic that none covers gets a new ADR
 
 Leave out layout tours, descriptions of the stack, what the README says and what a linter enforces. In a controlled study, instruction files raised cost by about 20%, and the change in solved tasks was too small to tell from chance. Agents followed the instructions in them, but the repository overviews didn't help. A file the harness generates is a draft to cut down.
 

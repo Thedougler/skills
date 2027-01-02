@@ -67,7 +67,7 @@ Copy this checklist into your working notes and tick it as you go. **Write as yo
 
 Read what is present: files, manifests, lockfiles, configs, CI, docs, agent instructions and other harness configuration, commit history, existing `docs/foundation.md` and `docs/adr/`. Build an **inventory** of every technical choice already made, each with its evidence (file and line), and judge the state of the foundation underneath it. If the repo came from a template ([TEMPLATE.md](TEMPLATE.md) says how to tell), list what the template brought as its own group.
 
-If a `docs/foundation.md` already exists, this is a re-run. Work from it, and check the repo for drift from what it records, template verdicts and harness setup included. Supersede rather than duplicate.
+If a `docs/foundation.md` already exists, this is a re-run. Work from it, and check the repo for drift from what it records, template verdicts and harness setup included. Where a decision changed, correct its ADR and its line in the foundation doc.
 
 Done when every existing choice is listed with evidence and tagged as **evidence, undecided**. None is a decision yet.
 
@@ -124,7 +124,7 @@ Done when every high-risk claim is either proven by running it or marked unprove
 Write the foundation into the repo:
 
 - `docs/foundation.md` from [FOUNDATION-FORMAT.md](FOUNDATION-FORMAT.md): the index of the whole foundation.
-- One ADR per one-way-door decision and per confirmed hard constraint, in `docs/adr/`. Two-way doors get only a line in the foundation doc.
+- One ADR per one-way-door decision and per confirmed hard constraint, in `docs/adr/`. Two-way doors get only a line in the foundation doc. When an existing ADR covers the topic, correct it as [ADR-FORMAT.md](ADR-FORMAT.md#changed-decisions) says, also where another skill asks for a new one.
 - Domain terms surfaced in the interview, in `GLOSSARY.md`.
 
 Step 10 points every later session at these files.
