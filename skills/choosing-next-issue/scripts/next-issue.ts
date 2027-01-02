@@ -5,10 +5,14 @@ import { readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { parseArgs, promisify } from "node:util";
 
+// The most ms for one command, each of which asks a server. The whole of next-issue takes about 6 s (2027-01-01).
+const LIMIT = 60_000;
+
 const HELP = `Usage: next-issue [--focus <text>]
 
 Picks the open Forgejo issue to do next in the repository of the current directory.
 It takes the issues labelled ready-for-agent that no open issue blocks, and omp's model role "judge" chooses among them.
+Of each issue, the judge reads the title and the line "Benefits: <one sentence>", or the start of the text without one.
 
 An issue whose pull request is merged counts as done, also while it is still open.
 
@@ -18,7 +22,7 @@ Options:
   -h, --help      Show this help.
 
 Prints one line of JSON: the issue, or false when there is none (the judge isn't called).
-Exits 0 with an issue, 1 with false, and 2 on an error.
+Exits 0 with an issue, 1 with false, and 2 on an error, such as a server that gives no answer in ${LIMIT / 1000} s.
 
 Examples:
   next-issue            {"number":7,"title":"...","url":"https://...","confidence":0.8}
@@ -39,6 +43,8 @@ const CONTEXT = /^(docs\/)?(README|AGENTS|PRODUCT|FOUNDATION|GOALS?|VISION|ROADM
 // Characters sent to the judge. TypeSafe's Jev reads 32K tokens (`omp models --kind judge`), at about 3 characters each.
 const BUDGET = 72_000;
 const CONTEXT_BUDGET = 16_000;
+// The start of an issue without a benefits line: about its first paragraph, so that it gets no more weight than the others.
+const START = 500;
 
 type Issue = { number: number; title: string; body: string; url: string; labels: { name: string }[] };
 type Dependency = { number: number; state: string; repository: { full_name: string } };
@@ -48,11 +54,21 @@ type TimelineEvent = { type: string; created_at: string };
 // The words that close an issue: https://forgejo.org/docs/latest/user/linked-references/
 const CLOSES = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+#(\d+)/gi;
 
+// The line that the issue forms of repo-template ask for: what the change brings to the people who use the product.
+const BENEFITS = /^Benefits:[ \t]*(\S.*)$/m;
+
 const has = (issue: Issue, label: string) => issue.labels.some(({ name }) => name === label);
 
 const run = (command: string, args: string[]) =>
-	execFileSync(command, args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
-const runAsync = promisify(execFile);
+	execFileSync(command, args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, timeout: LIMIT });
+const execute = promisify(execFile);
+const runAsync = (command: string, args: string[]) => execute(command, args, { maxBuffer: 64 * 1024 * 1024, timeout: LIMIT });
+
+/** What the judge reads of an issue beside its title. */
+function summary({ body }: Issue): { benefits: string } | { text: string } {
+	const benefits = BENEFITS.exec(body)?.[1]?.trim();
+	return benefits ? { benefits } : { text: body.length > START ? `${body.slice(0, START)}…` : body };
+}
 
 /** Cuts the longest texts to one common length, so that together they fit the budget. */
 function shorten(texts: string[], budget: number): string[] {
@@ -79,7 +95,7 @@ function repositoryContext(): Record<string, string> {
 }
 
 async function pages<T>(path: string): Promise<T[]> {
-	const { stdout } = await runAsync("fgj", ["api", "--paginate", "--slurp", path], { maxBuffer: 64 * 1024 * 1024 });
+	const { stdout } = await runAsync("fgj", ["api", "--paginate", "--slurp", path]);
 	return (JSON.parse(stdout) as (T[] | null)[]).flatMap((page) => page ?? []);
 }
 
@@ -90,7 +106,7 @@ async function openBlockers(repo: string, issue: Issue): Promise<Dependency[]> {
 
 /** The open issues that a merged pull request closes. They stay open until the change is live, unless someone reopens them. */
 async function mergedIssues(repo: string, open: Issue[]): Promise<Set<number>> {
-	const { stdout } = await runAsync("fgj", ["api", `repos/${repo}/pulls?state=closed&sort=recentupdate&limit=50`], { maxBuffer: 64 * 1024 * 1024 });
+	const { stdout } = await runAsync("fgj", ["api", `repos/${repo}/pulls?state=closed&sort=recentupdate&limit=50`]);
 	const mergedAt = new Map<number, number>();
 	for (const { body, merged_at } of JSON.parse(stdout) as PullRequest[]) {
 		if (!merged_at) continue;
@@ -118,7 +134,7 @@ function waitingFor(issue: Issue, dependents: Map<number, Issue[]>): number {
 
 /** One request to omp's gateway, with the user's own credentials and fallbacks: omp://auth-broker-gateway.md, "stdio". */
 async function askOmp(path: string, body: object) {
-	const omp = spawn("omp", ["auth-gateway", "stdio"], { stdio: ["pipe", "pipe", "inherit"] });
+	const omp = spawn("omp", ["auth-gateway", "stdio"], { stdio: ["pipe", "pipe", "inherit"], timeout: LIMIT });
 	const { promise: failed, reject } = Promise.withResolvers<never>();
 	omp.on("error", reject);
 	omp.stdin.on("error", reject);
@@ -130,7 +146,7 @@ async function askOmp(path: string, body: object) {
 			if (answer.status !== 200) throw new Error(`the judge failed: ${line}`);
 			return answer.body;
 		}
-		throw new Error("omp auth-gateway ended without an answer");
+		throw new Error(`omp auth-gateway ended without an answer, or gave none in ${LIMIT / 1000} s`);
 	})();
 	try {
 		return await Promise.race([answered, failed]);
@@ -147,18 +163,19 @@ async function judge(repo: string, issues: Issue[], dependents: Map<number, Issu
 		"open issues that wait for it": waitingFor(issue, dependents),
 	}));
 	const taken = JSON.stringify(facts).length + issues.reduce((sum, { title }) => sum + title.length, 0);
-	const texts = shorten(issues.map(({ body }) => body), BUDGET - CONTEXT_BUDGET - taken);
+	const summaries = issues.map(summary);
+	const texts = shorten(summaries.map((one) => Object.values(one)[0]), BUDGET - CONTEXT_BUDGET - taken);
 	const body = {
 		model: "@judge",
 		state: {
 			repository: { name: repo, ...repositoryContext() },
-			issues: Object.fromEntries(issues.map(({ number }, index) => [`#${number}`, { ...facts[index], text: texts[index] }])),
+			issues: Object.fromEntries(issues.map(({ number }, index) => [`#${number}`, { ...facts[index], [Object.keys(summaries[index])[0]]: texts[index] }])),
 		},
 		questions: {
 			next: {
 				type: "choice",
 				instructions:
-					"`repository` describes a project and its goals. Which one of `issues` should be completed next, because it brings the project closest to its goals or removes the most harm now? Weigh how many open issues wait for it. One that every pull request waits for comes first." + focusInstructions,
+					"`repository` describes a project and its goals. Which one of `issues` should be completed next, because it brings the project closest to its goals or removes the most harm now? `benefits` says what an issue brings to the people who use the product, and an issue without it has the start of its `text` instead. Weigh how many open issues wait for it. One that every pull request waits for comes first." + focusInstructions,
 				criteria: Object.fromEntries(issues.map(({ number, title }) => [`#${number}`, title])),
 			},
 		},

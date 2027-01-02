@@ -19,13 +19,23 @@ import { main } from "./watch.ts";
 
 const run = promisify(execFile);
 
+/**
+ * The most ms for one request, its body included, and for one command, such as kubectl. Most take under a second, and
+ * GitHub ends a request after 10 s; the rest is for the log of a job. A watch asks again after a request that took longer.
+ */
+const REQUEST = 60_000;
+
 const world: World = {
 	env: process.env,
 	tmp: tmpdir(),
 	cache: join(process.env.XDG_CACHE_HOME || join(homedir(), ".cache"), "ci-events"),
-	fetch,
+	fetch: (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(REQUEST) }),
 	exec: async (command, args) => {
-		const running = run(command, args, { env: { ...process.env, GH_PROMPT_DISABLED: "1" }, maxBuffer: 64 * 1024 * 1024 });
+		const running = run(command, args, {
+			env: { ...process.env, GH_PROMPT_DISABLED: "1" },
+			maxBuffer: 64 * 1024 * 1024,
+			timeout: REQUEST,
+		});
 		running.child.stdin?.end();
 		return (await running).stdout;
 	},

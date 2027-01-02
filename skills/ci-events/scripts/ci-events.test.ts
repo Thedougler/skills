@@ -487,6 +487,13 @@ test("a pull request event wakes the watch before the next poll", async () => {
 	assert.equal(listening, false);
 });
 
+test("a watch without --timeout ends by itself before omp's longest command limit of an hour", async () => {
+	const github = fake(green());
+	assert.equal(await main(["-R", "o/r", "--pr", "5", "--until", "merged"], github.world), 4);
+	assert.equal(github.events.at(-1)?.conclusion, "timeout");
+	assert.equal(github.seconds(), 50 * 60);
+});
+
 test("a missing pull request ends at GitHub's not-found response", async () => {
 	const github = fake(() => missing);
 	assert.equal(await main(["-R", "o/r", "--pr", "5"], github.world), 3);

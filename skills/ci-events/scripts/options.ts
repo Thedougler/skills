@@ -29,6 +29,13 @@ export type Verdict =
 	| { is: "blocked"; why: string; next?: string; url?: string }
 	| { is: "no_run"; why: string };
 
+/**
+ * The seconds that a watch takes at most when no --timeout is given. Of 641 changes in five projects, 94% were live within
+ * this time of their last push (ci-report, 2027-01-01). It is below an hour, the longest limit that omp gives a command, so
+ * that the watch ends with its `done` line.
+ */
+const TIMEOUT = 50 * 60;
+
 const USAGE = "usage: ci-events [--pr <number|url> | --sha <sha> | --run <id>] [--until <stage>] [--status] [options]";
 
 export const HELP = `${USAGE}
@@ -57,7 +64,7 @@ Options:
   -w, --workflow <w>       only this workflow, by name or file (ci.yml); repeatable
       --fail-fast          end at the first failed job
       --timeout <s>        end after this long with exit 4; the same command then continues
-                           without repeating what it reported (default: no limit)
+                           without repeating what it reported (default ${TIMEOUT})
       --interval <s>       seconds between looks (default 10); longer when GitHub's hourly limit would not last,
                            or when an event tells of the change
       --settle <s>         optional caller-supplied delay after the last run (default 0)
@@ -82,7 +89,7 @@ Events:
   tool_error   ci-events itself broke
 
 Exit: 0 passed (or --status answered), 1 failed or cancelled, 2 usage, 3 nothing to follow (not
-found, or no run), 4 --timeout reached or --once pending, 6 blocked until someone acts, 69 the server, the login or
+found, or no run), 4 time limit reached or --once pending, 6 blocked until someone acts, 69 the server, the login or
 Node is unavailable, 70 ci-events itself broke.
 
 What live means is the project's .github/ci-events.json on its default branch. Without it, live is
@@ -99,7 +106,7 @@ contents=read and pull_requests=read, and open_issues needs issues=read.
 On Forgejo, which a remote on the server of FORGEJO_URL selects, everything works the same, except:
   login        FORGEJO_TOKEN, with the scopes read:repository and read:issue. Both variables can also be in
                ~/.config/homelab/forgejo.env. With FORGEJO_TOKEN alone, any server but GitHub is Forgejo.
-  --run        the number in the run's URL
+  --run        the number in the run's URL, or the ID that fgj run list prints. The number in the URL goes first
   step_failed  never comes: Forgejo doesn't tell the steps of a job
   job_failed   has the log and its cause when LOKI_URL, set beside the token, names a Loki that keeps the runners' logs
   open_issues  has the issues that the description names after a closing keyword, such as Closes #12
@@ -160,7 +167,7 @@ const FLAGS = {
 	once: { type: "boolean", default: false },
 	workflow: { type: "string", short: "w", multiple: true },
 	"fail-fast": { type: "boolean", default: false },
-	timeout: { type: "string" },
+	timeout: { type: "string", default: String(TIMEOUT) },
 	interval: { type: "string", default: "10" },
 	settle: { type: "string", default: "0" },
 	lines: { type: "string", default: "20" },
@@ -206,7 +213,7 @@ export function parse(args: string[]): Options {
 		once: values.once,
 		workflow: values.workflow ?? [],
 		failFast: values["fail-fast"],
-		timeout: values.timeout === undefined ? Number.POSITIVE_INFINITY : atLeast(1, "timeout", values.timeout) * 1000,
+		timeout: atLeast(1, "timeout", values.timeout) * 1000,
 		interval: atLeast(1, "interval", values.interval) * 1000,
 		settle: atLeast(0, "settle", values.settle) * 1000,
 		lines: atLeast(1, "lines", values.lines),

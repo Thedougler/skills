@@ -259,6 +259,23 @@ test("a failed job on Forgejo has its cause from Loki, which gets no login, and 
 	assert.deepEqual(new Set(loki.requests.filter(({ url }) => url.startsWith("http://loki.")).map(({ login }) => login)), new Set([null]));
 });
 
+test("--run on Forgejo takes the number in the run's URL, and else the ID that fgj prints", async () => {
+	const nine = recorded.runs.find((run) => run.index_in_repo === 9) as Json;
+	// The ID of run 9, and a run that has the number 10 while another has that ID.
+	const over = (path: string) => (/^actions\/runs\/(?:4089|10)$/.test(path) ? nine : undefined);
+	const events = [];
+	for (const number of ["9", "4089"]) {
+		const forge = forgejo(AFTER, { over });
+		assert.equal((await forge.ask("--run", number)).exit, 1);
+		events.push(forge.events);
+	}
+	assert.equal(events[1]?.find(({ event }) => event === "job_failed")?.run, 9);
+	assert.deepEqual(events[1], events[0]);
+	const ten = recorded.runs.find((run) => run.index_in_repo === 10) as Json;
+	assert.equal((await forgejo(AFTER, { over }).ask("--run", "10")).last.sha, ten.commit_sha.slice(0, 10));
+	assert.equal((await forgejo(AFTER).ask("--run", "4089")).exit, 3);
+});
+
 test("a failed job's line that is cut at 768 bytes still has its log, its tasks and the error that explains it", async () => {
 	// From a job whose tests failed because a playbook they ran could not load a module.
 	const explains = "E               [ERROR]: couldn't resolve module/action 'kubernetes.core.k8s_info'. This often indicates a misspelling, missing collection, or incorrect module path.";

@@ -361,10 +361,10 @@ export class Forgejo extends Api {
 		};
 	}
 
+	/** A run by its number in the repository or, when none has it, by the ID that `fgj run list` prints. */
 	async #numbered(number: string, maxAge: number, repo: string): Promise<NativeRun> {
 		const [run] = await this.#all<NativeRun>(repo, `actions/runs?run_number=${number}`, maxAge);
-		if (!run) throw new HttpError(`run ${number}`, 404, "Not Found", null);
-		return run;
+		return run ?? this.#native<NativeRun>(repo, `actions/runs/${number}`, maxAge);
 	}
 
 	async #runs(query: URLSearchParams, maxAge: number, repo: string) {
