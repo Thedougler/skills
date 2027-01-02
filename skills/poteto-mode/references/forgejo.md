@@ -18,7 +18,7 @@ Use this reference when the `origin` remote is on a Forgejo server. The playbook
 | Move a PR to another base | `fgj pr edit <pr> -B <trunk>` |
 | Merge a PR, without a merge gate | `fgj pr merge <pr> --squash --match-head-commit <sha>` |
 
-Run each watch as the root's own background `bash` job. The skill `ci-events` (`skill://ci-events`) says how to start it and what to do about each line. Use `fgj pr checks <pr>` where `ci-events` isn't installed.
+Run each watch as the root's own background `bash` job. The skill `ci-events` says how to start it and what to do about each line. Use `fgj pr checks <pr>` where `ci-events` isn't installed.
 
 ## Merge gate
 
