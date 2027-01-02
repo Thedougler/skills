@@ -29,8 +29,8 @@ Examples:
 
 // The state of an issue that an agent can finish without asking: docs/agents/software-factory.md, "File an issue".
 const READY = "ready-for-agent";
-// Labels that rank an issue, from the same section. Their descriptions tell the judge what each means.
-const PRIORITY = /^(p[0-3]|blocks-merging)$/;
+// A failing check on the default branch, which every pull request waits for.
+const BLOCKS = "blocks-merging";
 // Groups other issues, and closes with the last of them.
 const GROUP = "umbrella";
 // Where a project states what it is and what it is for.
@@ -40,8 +40,7 @@ const CONTEXT = /^(docs\/)?(README|AGENTS|PRODUCT|FOUNDATION|GOALS?|VISION|ROADM
 const BUDGET = 72_000;
 const CONTEXT_BUDGET = 16_000;
 
-type Label = { name: string; description: string };
-type Issue = { number: number; title: string; body: string; url: string; labels: Label[] };
+type Issue = { number: number; title: string; body: string; url: string; labels: { name: string }[] };
 type Dependency = { number: number; state: string; repository: { full_name: string } };
 type PullRequest = { body: string | null; merged_at: string | null };
 type TimelineEvent = { type: string; created_at: string };
@@ -50,7 +49,6 @@ type TimelineEvent = { type: string; created_at: string };
 const CLOSES = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+#(\d+)/gi;
 
 const has = (issue: Issue, label: string) => issue.labels.some(({ name }) => name === label);
-const priorities = (issue: Issue) => issue.labels.filter(({ name }) => PRIORITY.test(name));
 
 const run = (command: string, args: string[]) =>
 	execFileSync(command, args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
@@ -108,17 +106,14 @@ async function mergedIssues(repo: string, open: Issue[]): Promise<Set<number>> {
 	return new Set(merged.filter((_, index) => !reopened[index]).map(({ number }) => number));
 }
 
-/** How many open issues wait for this one, directly or through others, by priority. A group counts only as a way to others. */
-function waitingFor(issue: Issue, dependents: Map<number, Issue[]>): Record<string, number> {
+/** How many open issues wait for this one, directly or through others. A group counts only as a way to others. */
+function waitingFor(issue: Issue, dependents: Map<number, Issue[]>): number {
 	const found = new Set([issue]);
-	const counts: Record<string, number> = {};
 	for (const next of found) {
 		for (const dependent of dependents.get(next.number) ?? []) found.add(dependent);
-		if (next === issue || has(next, GROUP)) continue;
-		const level = priorities(next)[0]?.name ?? "no priority";
-		counts[level] = (counts[level] ?? 0) + 1;
 	}
-	return counts;
+	found.delete(issue);
+	return [...found].filter((waiting) => !has(waiting, GROUP)).length;
 }
 
 /** One request to omp's gateway, with the user's own credentials and fallbacks: omp://auth-broker-gateway.md, "stdio". */
@@ -146,9 +141,9 @@ async function askOmp(path: string, body: object) {
 
 async function judge(repo: string, issues: Issue[], dependents: Map<number, Issue[]>, focus: string): Promise<{ choice: string; confidence: number }> {
 	const focusInstructions = focus
-		&& ` The user wants to focus on this now: ${JSON.stringify(focus)}. Choose among the issues that serve this focus, even when others have a higher priority. Only when no issue serves it, choose among all of them.`;
+		&& ` The user wants to focus on this now: ${JSON.stringify(focus)}. Choose among the issues that serve this focus, even when others matter more. Only when no issue serves it, choose among all of them.`;
 	const facts = issues.map((issue) => ({
-		priority: priorities(issue).map(({ name, description }) => `${name}: ${description}`).join("; ") || "none",
+		"every pull request waits for it": has(issue, BLOCKS),
 		"open issues that wait for it": waitingFor(issue, dependents),
 	}));
 	const taken = JSON.stringify(facts).length + issues.reduce((sum, { title }) => sum + title.length, 0);
@@ -163,7 +158,7 @@ async function judge(repo: string, issues: Issue[], dependents: Map<number, Issu
 			next: {
 				type: "choice",
 				instructions:
-					"`repository` describes a project and its goals. Which one of `issues` should be completed next, because it brings the project closest to its goals or removes the most harm now? Weigh its priority, and how many open issues wait for it and how high their priority is." + focusInstructions,
+					"`repository` describes a project and its goals. Which one of `issues` should be completed next, because it brings the project closest to its goals or removes the most harm now? Weigh how many open issues wait for it. One that every pull request waits for comes first." + focusInstructions,
 				criteria: Object.fromEntries(issues.map(({ number, title }) => [`#${number}`, title])),
 			},
 		},
