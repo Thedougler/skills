@@ -18,7 +18,7 @@ An issue without a type gets bug or enhancement. One in needs-triage, or without
 needs-info or ready-for-human, or stays in needs-triage when it still needs investigation.
 
 Every run also sets stale, without the judge: on an issue that was not opened, reopened or commented on in the last
-14 days or 300 commits, whichever is shorter. It comes off after new activity. An issue in progress is never stale.
+14 days. It comes off after new activity. An issue in progress is never stale.
 
 Options:
   --relabel            Judge the level and too-big again on issues that have a level, and replace them.
@@ -40,7 +40,6 @@ const STATES = ["needs-triage", "needs-info", "ready-for-agent", "ready-for-huma
 // Renovate's own issue, which it keeps open and nobody works on.
 const DASHBOARD = "Dependency Dashboard";
 const STALE_DAYS = 14;
-const STALE_COMMITS = 300;
 // Issues worked on at once.
 const WORKERS = 8;
 // Characters sent for each issue. TypeSafe's Jev reads 32K tokens (`omp models --kind judge`), at about 3 characters each.
@@ -144,14 +143,6 @@ function startJudge(): Judge {
 	};
 }
 
-/** An issue without activity since this time is stale. */
-async function staleBefore(repo: string): Promise<number> {
-	const days = Date.now() - STALE_DAYS * 24 * 60 * 60 * 1000;
-	const query = `limit=1&page=${STALE_COMMITS}&stat=false&verification=false&files=false`;
-	const commits = JSON.parse(await fgj("api", `repos/${repo}/commits?${query}`)) as { commit: { committer: { date: string } } }[];
-	return commits.length ? Math.max(days, Date.parse(commits[0].commit.committer.date)) : days;
-}
-
 async function timeline(repo: string, number: number): Promise<TimelineEvent[]> {
 	const pages = JSON.parse(await fgj("api", "--paginate", "--slurp", `repos/${repo}/issues/${number}/timeline`));
 	return (pages as (TimelineEvent[] | null)[]).flatMap((page) => page ?? []);
@@ -168,7 +159,7 @@ function questionsFor(names: Set<string>, relabel: boolean): Record<string, obje
 	};
 }
 
-async function label(repo: string, issue: Issue, cutoff: number, judge: Judge, relabel: boolean, dryRun: boolean) {
+async function label(repo: string, issue: Issue, judge: Judge, relabel: boolean, dryRun: boolean) {
 	const names = new Set(issue.labels.map(({ name }) => name));
 	const events = await timeline(repo, issue.number);
 	const comments = events.filter(({ type }) => type === "comment");
@@ -197,7 +188,7 @@ async function label(repo: string, issue: Issue, cutoff: number, judge: Judge, r
 		if (answers.type) set(answers.type.choice, true);
 		if (answers.state) choose(STATES, answers.state.choice);
 	}
-	set("stale", active < cutoff && !names.has("in-progress"));
+	set("stale", Date.now() - active > STALE_DAYS * 24 * 60 * 60 * 1000 && !names.has("in-progress"));
 
 	const add = [...wanted].filter((name) => !names.has(name));
 	const remove = [...names].filter((name) => !wanted.has(name));
@@ -241,7 +232,6 @@ async function main() {
 		(numbers.size === 0 || numbers.has(number)) && title !== DASHBOARD && !labels.some(({ name }) => name === "umbrella"));
 	if (issues.length === 0) return;
 
-	const cutoff = await staleBefore(repo);
 	const judge = startJudge();
 	const running = new Set<number>();
 	const timer = setTimeout(() => {
@@ -253,7 +243,7 @@ async function main() {
 		for (const issue of queue) {
 			running.add(issue.number);
 			try {
-				await label(repo, issue, cutoff, judge, relabel, dryRun);
+				await label(repo, issue, judge, relabel, dryRun);
 			} catch (error) {
 				console.error(`label-issues: #${issue.number}: ${message(error)}`);
 				process.exitCode = 2;
