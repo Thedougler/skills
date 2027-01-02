@@ -11,7 +11,12 @@ export type Answer = {
   score: number;
 };
 export type Judge = {
-  ask(state: object, questions: object): Promise<Record<string, Answer>>;
+  /** Asks the model role `judge`, or the model with omp's name for it. */
+  ask(
+    state: object,
+    questions: object,
+    model?: string,
+  ): Promise<Record<string, Answer>>;
   /** The smallest context window, in tokens, of the role's model and its fallbacks: each question can go to any of them. */
   window(): Promise<number>;
   stop(): void;
@@ -70,7 +75,8 @@ export function startJudge(limitMs?: number): Judge {
     return request.promise;
   };
   return {
-    ask: async (state, questions) => (await send(state, questions)).answers,
+    ask: async (state, questions, model) =>
+      (await send(state, questions, model)).answers,
     async window() {
       const [chains, catalog] = await Promise.all([
         omps("config", "get", "retry.fallbackChains", "--json"),
