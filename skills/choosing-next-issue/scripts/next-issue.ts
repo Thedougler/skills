@@ -15,7 +15,7 @@ It takes the issues labelled ready-for-agent that no open issue blocks. omp's mo
   benefit     what the people who use the product gain
   direction   how directly it continues the work that the latest commits on the default branch show
   harm        whether something is broken or at risk now
-More open issues that wait for it raise its rank, and effort (p0 to p3, too-big) lowers it a little.
+More open issues that wait for it raise its rank. The effort labels p0 to p3 don't count.
 One labelled blocks-merging comes first.
 
 The judge reads each issue whole, beside the project's goals, as far as its context window allows. In a large backlog,
@@ -29,15 +29,14 @@ Options:
   -h, --help      Show this help.
 
 Prints one line of JSON: the issue, or false when there is none. Beside number, title and url, it has what applies of:
-  effort          the reasoning that the work needs: low, medium, high or xhigh
-  tooBig          true when it is more than one agent session can finish
+  complexity      what its label p0 to p3 says about it, in a few words
   partOf          the groups it belongs to, and how far each one is
   buildsOn        the finished issues that it waited for, the latest first
 Exits 0 with an issue, 1 with false, and 2 on an error, such as a server that gives no answer in ${LIMIT / 1000} s.
 
 Examples:
   next-issue
-    {"number":7,"title":"...","url":"https://...","effort":"medium","buildsOn":["#5 ... (done 3 h ago)"]}
+    {"number":7,"title":"...","url":"https://...","complexity":"a routine issue","buildsOn":["#5 ... (done 3 h ago)"]}
   next-issue --focus "graphics"
   next-issue | jq .number
   /loop --while next-issue /skill:choosing-next-issue     in omp: one issue after another, until none is left
@@ -49,10 +48,13 @@ const READY = "ready-for-agent";
 const BLOCKS = "blocks-merging";
 // Groups other issues, and closes with the last of them.
 const GROUP = "umbrella";
-// The effort that each level stands for, the least first: docs/agents/software-factory.md, "File an issue".
-const LEVELS = ["p3", "p2", "p1", "p0"];
-const EFFORTS = ["low", "medium", "high", "xhigh"];
-const TOO_BIG = "too-big";
+// What the agent reads about the level of its issue, in Nick's words. Nothing else depends on the level.
+const COMPLEXITY = {
+  p0: "a very complex issue, requiring reasoning and judgement",
+  p1: "a complex issue requiring some judgement",
+  p2: "a routine issue",
+  p3: "a simple issue",
+};
 // Where a project states what it is for. AGENTS.md says how to work on it, which tells the judge nothing about an issue.
 const GOALS =
   /^(docs\/)?(README|PRODUCT|FOUNDATION|GOALS?|VISION|ROADMAP)\.md$/i;
@@ -128,8 +130,7 @@ type TimelineEvent = { type: string; created_at: string };
 type Commit = { created: string; commit: { message: string } };
 /** What the agent and the judge learn about an issue beside its text. */
 type Facts = {
-  effort?: string;
-  tooBig?: true;
+  complexity?: string;
   partOf?: string[];
   buildsOn?: string[];
 };
@@ -339,9 +340,6 @@ async function best(
     candidates.map(async (candidate, index) => {
       const answers = await judge.ask(states[index], questions);
       const { issue, facts, waiting } = candidate;
-      const effort =
-        Math.max(EFFORTS.indexOf(facts.effort ?? "medium"), 0) +
-        (facts.tooBig ? 1 : 0);
       return {
         candidate,
         serves: !focus || answers.focus.noul > 0.5,
@@ -350,8 +348,7 @@ async function best(
           answers.benefit.score / 3 +
           answers.direction.score +
           0.75 * answers.harm.noul +
-          0.25 * Math.log2(1 + waiting) -
-          effort / 12,
+          0.25 * Math.log2(1 + waiting),
       };
     }),
   );
@@ -414,7 +411,7 @@ async function nextIssue(focus: string) {
     }
   }
   const candidates = ready.map((issue): Candidate => {
-    const level = LEVELS.findIndex((name) => has(issue, name));
+    const level = Object.entries(COMPLEXITY).find(([name]) => has(issue, name));
     const groups = (dependents.get(issue.number) ?? []).filter((waiting) =>
       has(waiting, GROUP),
     );
@@ -438,8 +435,7 @@ async function nextIssue(focus: string) {
       issue,
       waiting: waitingFor(issue, dependents),
       facts: {
-        ...(level >= 0 && { effort: EFFORTS[level] }),
-        ...(has(issue, TOO_BIG) && { tooBig: true }),
+        ...(level && { complexity: level[1] }),
         ...(partOf.length > 0 && { partOf }),
         ...(buildsOn.length > 0 && { buildsOn }),
       },

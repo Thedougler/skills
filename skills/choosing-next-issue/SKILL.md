@@ -8,11 +8,9 @@ From the repository, run `scripts/next-issue.ts` in this skill's folder by its a
 Claim the issue first, as the project's instructions say, and read it in full. Start by the fields that the script prints with it:
 
 - **`buildsOn`:** the finished issues that this one continues. Read their merged pull requests before you plan. Build on what they made, and check which acceptance criteria they already meet.
-- **`partOf`:** the group that the issue belongs to. Read the group for the goal, and keep to this issue's part of it.
-- **`effort`:** how much judgement the work needs. At `low` and `medium` the issue already says what to do, so build it as written. At `high` and `xhigh`, settle the open decisions before you write code.
-- **`tooBig`:** more than one session can finish. Plan phases that each merge by themselves.
+- **`partOf`:** the group that the issue belongs to. Read it for the goal and for how your work fits the other parts.
 
-Then read `skill://poteto-mode` in full and complete the issue under it: this session runs the playbook that fits the issue.
+Then read `skill://poteto-mode` in full and complete the issue under it: this session runs the playbook that fits the issue. The issue is complete when every acceptance criterion is met and merged, in this session.
 
 Before you start the work, also load the domain skills that apply. Each subagent that works on the issue reads them too:
 
