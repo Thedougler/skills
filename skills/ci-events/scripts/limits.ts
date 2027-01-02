@@ -23,123 +23,164 @@ const LONGEST = 5 * MINUTE;
 const TRIES = 5;
 
 interface Refusal {
-	until: number;
-	/** How many requests found the refusal still in force, after its time was over. */
-	tries: number;
+  until: number;
+  /** How many requests found the refusal still in force, after its time was over. */
+  tries: number;
 }
 /** What is left of an hour that GitHub counts. */
 interface Window {
-	reset: number;
-	limit: number;
-	remaining: number;
+  reset: number;
+  limit: number;
+  remaining: number;
 }
 
 /** How long GitHub asks a refused caller to wait; null when the refusal is not about a limit. */
-function limitWait({ status, headers }: Response, message: string, tries: number, now: number): number | null {
-	if (status !== 403 && status !== 429) return null;
-	const after = headers.get("retry-after");
-	if (after !== null && Number(after) >= 0) return Number(after) * SECOND;
-	if (headers.get("x-ratelimit-remaining") === "0") return Math.max(Number(headers.get("x-ratelimit-reset")) * SECOND - now, 0) + SECOND;
-	return status === 429 || /rate limit/i.test(message) ? MINUTE * 2 ** tries : null;
+function limitWait(
+  { status, headers }: Response,
+  message: string,
+  tries: number,
+  now: number,
+): number | null {
+  if (status !== 403 && status !== 429) return null;
+  const after = headers.get("retry-after");
+  if (after !== null && Number(after) >= 0) return Number(after) * SECOND;
+  if (headers.get("x-ratelimit-remaining") === "0")
+    return (
+      Math.max(Number(headers.get("x-ratelimit-reset")) * SECOND - now, 0) +
+      SECOND
+    );
+  return status === 429 || /rate limit/i.test(message)
+    ? MINUTE * 2 ** tries
+    : null;
 }
 
 export class Limits {
-	readonly #files: Shared;
-	readonly #now: () => number;
+  readonly #files: Shared;
+  readonly #now: () => number;
 
-	constructor(files: Shared, now: () => number) {
-		this.#files = files;
-		this.#now = now;
-	}
+  constructor(files: Shared, now: () => number) {
+    this.#files = files;
+    this.#now = now;
+  }
 
-	#refusal(): Refusal | null {
-		return JSON.parse(this.#files.read("refusal") ?? "null");
-	}
+  #refusal(): Refusal | null {
+    return JSON.parse(this.#files.read("refusal") ?? "null");
+  }
 
-	/** GitHub counts a login's requests in several regions, each with an hour of its own, and any of them can answer next. */
-	#windows(names: readonly string[]): Window[] {
-		const windows: Window[] = [];
-		for (const name of names) {
-			if (!name.startsWith("window-")) continue;
-			const reset = Number(name.slice("window-".length)) * SECOND;
-			const left = reset > this.#now() ? this.#files.read(name) : null;
-			if (left === null) this.#files.remove(name);
-			else windows.push({ reset, ...JSON.parse(left) });
-		}
-		return windows;
-	}
+  /** GitHub counts a login's requests in several regions, each with an hour of its own, and any of them can answer next. */
+  #windows(names: readonly string[]): Window[] {
+    const windows: Window[] = [];
+    for (const name of names) {
+      if (!name.startsWith("window-")) continue;
+      const reset = Number(name.slice("window-".length)) * SECOND;
+      const left = reset > this.#now() ? this.#files.read(name) : null;
+      if (left === null) this.#files.remove(name);
+      else windows.push({ reset, ...JSON.parse(left) });
+    }
+    return windows;
+  }
 
-	/** The limit that holds every request back, and for how long. `reserves` leaves `RESERVE` to others. */
-	held(reserves: boolean): { ms: number; why: string } | null {
-		const now = this.#now();
-		const refusal = this.#refusal();
-		if (refusal && refusal.until > now) return { ms: refusal.until - now, why: "GitHub's rate limit" };
-		const spent = this.#windows(this.#files.names()).filter(({ limit, remaining }) => remaining <= (reserves ? limit * RESERVE : 0));
-		if (spent.length === 0) return null;
-		return { ms: Math.max(...spent.map(({ reset }) => reset)) - now + SECOND, why: "GitHub's hourly limit is nearly spent" };
-	}
+  /** The limit that holds every request back, and for how long. `reserves` leaves `RESERVE` to others. */
+  held(reserves: boolean): { ms: number; why: string } | null {
+    const now = this.#now();
+    const refusal = this.#refusal();
+    if (refusal && refusal.until > now)
+      return { ms: refusal.until - now, why: "GitHub's rate limit" };
+    const spent = this.#windows(this.#files.names()).filter(
+      ({ limit, remaining }) => remaining <= (reserves ? limit * RESERVE : 0),
+    );
+    if (spent.length === 0) return null;
+    return {
+      ms: Math.max(...spent.map(({ reset }) => reset)) - now + SECOND,
+      why: "GitHub's hourly limit is nearly spent",
+    };
+  }
 
-	/** Take the next free place in the queue of this machine's requests, and say how long it is until then. */
-	place(): number {
-		const now = this.#now();
-		const names = this.#files.names();
-		// After a refusal there is no credit, so the first request finds out whether it is over before the second goes.
-		const from = Math.max(now - CREDIT, this.#refusal()?.until ?? 0);
-		for (const name of names) if (name.startsWith("place-") && Number(name.slice("place-".length)) * PLACE < now - CREDIT) this.#files.remove(name);
-		const taken = new Set(names);
-		for (let place = Math.ceil(from / PLACE); ; place++) {
-			const name = `place-${place}`;
-			if (!taken.has(name) && this.#files.claim(name)) return Math.max(place * PLACE - now, 0);
-		}
-	}
+  /** Take the next free place in the queue of this machine's requests, and say how long it is until then. */
+  place(): number {
+    const now = this.#now();
+    const names = this.#files.names();
+    // After a refusal there is no credit, so the first request finds out whether it is over before the second goes.
+    const from = Math.max(now - CREDIT, this.#refusal()?.until ?? 0);
+    for (const name of names)
+      if (
+        name.startsWith("place-") &&
+        Number(name.slice("place-".length)) * PLACE < now - CREDIT
+      )
+        this.#files.remove(name);
+    const taken = new Set(names);
+    for (let place = Math.ceil(from / PLACE); ; place++) {
+      const name = `place-${place}`;
+      if (!taken.has(name) && this.#files.claim(name))
+        return Math.max(place * PLACE - now, 0);
+    }
+  }
 
-	/** Keep what an answer says of the hourly limit. */
-	saw(headers: Headers) {
-		const limit = Number(headers.get("x-ratelimit-limit"));
-		// GraphQL has an hourly limit of its own, and a watch asks it once.
-		if (!(limit > 0) || headers.get("x-ratelimit-resource") === "graphql") return;
-		const remaining = Number(headers.get("x-ratelimit-remaining"));
-		const name = `window-${headers.get("x-ratelimit-reset")}`;
-		const known = this.#files.read(name);
-		if (known === null || remaining < JSON.parse(known).remaining)
-			this.#files.write(name, JSON.stringify({ limit, remaining }), this.#now());
-	}
+  /** Keep what an answer says of the hourly limit. */
+  saw(headers: Headers) {
+    const limit = Number(headers.get("x-ratelimit-limit"));
+    // GraphQL has an hourly limit of its own, and a watch asks it once.
+    if (!(limit > 0) || headers.get("x-ratelimit-resource") === "graphql")
+      return;
+    const remaining = Number(headers.get("x-ratelimit-remaining"));
+    const name = `window-${headers.get("x-ratelimit-reset")}`;
+    const known = this.#files.read(name);
+    if (known === null || remaining < JSON.parse(known).remaining)
+      this.#files.write(
+        name,
+        JSON.stringify({ limit, remaining }),
+        this.#now(),
+      );
+  }
 
-	/** An answer to a request sent at `asked` came: a refusal from before that is over. */
-	accepted(asked: number) {
-		const refusal = this.#refusal();
-		if (refusal && asked >= refusal.until) this.#files.remove("refusal");
-	}
+  /** An answer to a request sent at `asked` came: a refusal from before that is over. */
+  accepted(asked: number) {
+    const refusal = this.#refusal();
+    if (refusal && asked >= refusal.until) this.#files.remove("refusal");
+  }
 
-	/**
-	 * Keep a refusal for every watch. `"wait"` when `held` then says how long, `"stop"` after too many tries, and null when
-	 * the answer is not about a limit.
-	 */
-	refused(response: Response, message: string, asked: number): "wait" | "stop" | null {
-		const now = this.#now();
-		const before = this.#refusal();
-		// A request that was under way when another one was refused is no new try.
-		const same = before !== null && asked < before.until;
-		const tries = before === null || asked - before.until > HOUR ? 0 : before.tries + (same ? 0 : 1);
-		const wait = limitWait(response, message, tries, now);
-		if (wait === null) return null;
-		const until = Math.max(now + wait, same ? before.until : 0);
-		this.#files.write("refusal", JSON.stringify({ until, tries } satisfies Refusal), now);
-		return tries >= TRIES ? "stop" : "wait";
-	}
+  /**
+   * Keep a refusal for every watch. `"wait"` when `held` then says how long, `"stop"` after too many tries, and null when
+   * the answer is not about a limit.
+   */
+  refused(
+    response: Response,
+    message: string,
+    asked: number,
+  ): "wait" | "stop" | null {
+    const now = this.#now();
+    const before = this.#refusal();
+    // A request that was under way when another one was refused is no new try.
+    const same = before !== null && asked < before.until;
+    const tries =
+      before === null || asked - before.until > HOUR
+        ? 0
+        : before.tries + (same ? 0 : 1);
+    const wait = limitWait(response, message, tries, now);
+    if (wait === null) return null;
+    const until = Math.max(now + wait, same ? before.until : 0);
+    this.#files.write(
+      "refusal",
+      JSON.stringify({ until, tries } satisfies Refusal),
+      now,
+    );
+    return tries >= TRIES ? "stop" : "wait";
+  }
 
-	/**
-	 * `interval`, longer when the hourly limit is spent faster than its hour passes. Used evenly, a window has as much of its
-	 * limit left as of its hour. Watches slow down below that, to `LONGEST` at half of it, which leaves the other half to the
-	 * login's other tools. Every machine reads the same headers, so this holds however many watches there are.
-	 */
-	paced(interval: number): number {
-		const now = this.#now();
-		const paces = this.#windows(this.#files.names()).map(({ reset, limit, remaining }) => {
-			const left = (remaining / limit - RESERVE) / (1 - RESERVE);
-			const speed = Math.max((left * HOUR) / (reset - now) - 0.5, 0) / 0.5;
-			return Math.min(interval / speed, LONGEST);
-		});
-		return Math.max(interval, ...paces);
-	}
+  /**
+   * `interval`, longer when the hourly limit is spent faster than its hour passes. Used evenly, a window has as much of its
+   * limit left as of its hour. Watches slow down below that, to `LONGEST` at half of it, which leaves the other half to the
+   * login's other tools. Every machine reads the same headers, so this holds however many watches there are.
+   */
+  paced(interval: number): number {
+    const now = this.#now();
+    const paces = this.#windows(this.#files.names()).map(
+      ({ reset, limit, remaining }) => {
+        const left = (remaining / limit - RESERVE) / (1 - RESERVE);
+        const speed = Math.max((left * HOUR) / (reset - now) - 0.5, 0) / 0.5;
+        return Math.min(interval / speed, LONGEST);
+      },
+    );
+    return Math.max(interval, ...paces);
+  }
 }

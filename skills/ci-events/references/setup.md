@@ -65,7 +65,7 @@ ln -s "<this skill's folder>/scripts/ci-events.ts" ~/.local/bin/ci-events
 
 ## Repair the command
 
-Fix the cause in the skill's source repository, because the next update replaces an installed copy. Add a case that fails on it to `scripts/ci-events.test.ts`, or to `scripts/forgejo.test.ts` when it is about Forgejo. Then run `node --test scripts/*.test.ts` in the skill's folder until it passes.
+Fix the cause in the skill's source repository, because the next update replaces an installed copy. Add a case that fails on it to `tests/ci-events/ci-events.test.ts` there, or to `tests/ci-events/forgejo.test.ts` when it is about Forgejo. Then run that file with `node --test` until it passes.
 
 | File | Holds |
 |---|---|

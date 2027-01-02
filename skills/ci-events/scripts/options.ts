@@ -2,14 +2,14 @@
 import { type ParseArgsOptionsConfig, parseArgs } from "node:util";
 
 export const EXIT = {
-	success: 0,
-	failure: 1,
-	usage: 2,
-	nothing: 3,
-	timeout: 4,
-	blocked: 6,
-	unavailable: 69,
-	toolError: 70,
+  success: 0,
+  failure: 1,
+  usage: 2,
+  nothing: 3,
+  timeout: 4,
+  blocked: 6,
+  unavailable: 69,
+  toolError: 70,
 } as const;
 
 export const STAGES = ["ci", "merged", "main", "promoted", "live"] as const;
@@ -17,19 +17,27 @@ export type Stage = (typeof STAGES)[number];
 
 /** Something still has to happen: `why` says what. */
 export interface Pending {
-	is: "pending";
-	state: "queued" | "running" | "waiting";
-	why: string;
-	/** Only how far it got changes in `why`: a watch tells it once for a stage. */
-	progress?: true;
+  is: "pending";
+  state: "queued" | "running" | "waiting";
+  why: string;
+  /** Only how far it got changes in `why`: a watch tells it once for a stage. */
+  progress?: true;
 }
 /** What a stage says when asked. */
 export type Verdict =
-	| Pending
-	| { is: "passed"; sha?: string; runs?: number; kustomizations?: number; workloads?: number; why?: string; skipped?: true }
-	| { is: "failed"; why: string; next?: string; conclusion?: "cancelled" }
-	| { is: "blocked"; why: string; next?: string; url?: string }
-	| { is: "no_run"; why: string };
+  | Pending
+  | {
+      is: "passed";
+      sha?: string;
+      runs?: number;
+      kustomizations?: number;
+      workloads?: number;
+      why?: string;
+      skipped?: true;
+    }
+  | { is: "failed"; why: string; next?: string; conclusion?: "cancelled" }
+  | { is: "blocked"; why: string; next?: string; url?: string }
+  | { is: "no_run"; why: string };
 
 /**
  * The seconds that a watch takes at most when no --timeout is given. Of 641 changes in five projects, 94% were live within
@@ -38,7 +46,8 @@ export type Verdict =
  */
 const TIMEOUT = 50 * 60;
 
-const USAGE = "usage: ci-events [--pr <number|url> | --sha <sha> | --run <id>] [--until <stage>] [--status] [options]";
+const USAGE =
+  "usage: ci-events [--pr <number|url> | --sha <sha> | --run <id>] [--until <stage>] [--status] [options]";
 
 export const HELP = `${USAGE}
 
@@ -137,102 +146,124 @@ Examples:
 export class UsageError extends Error {}
 
 export interface Options {
-	pr?: string;
-	sha?: string;
-	run?: string;
-	repo?: string;
-	until: Stage;
-	status: boolean;
-	once: boolean;
-	workflow: string[];
-	failFast: boolean;
-	/** Times are in milliseconds. */
-	timeout: number;
-	interval: number;
-	settle: number;
-	/** As many as fit on one line when it is not given. */
-	lines?: number;
-	logDir?: string;
-	config?: string;
-	verbose: boolean;
-	help: boolean;
+  pr?: string;
+  sha?: string;
+  run?: string;
+  repo?: string;
+  until: Stage;
+  status: boolean;
+  once: boolean;
+  workflow: string[];
+  failFast: boolean;
+  /** Times are in milliseconds. */
+  timeout: number;
+  interval: number;
+  settle: number;
+  /** As many as fit on one line when it is not given. */
+  lines?: number;
+  logDir?: string;
+  config?: string;
+  verbose: boolean;
+  help: boolean;
 }
 
 function atLeast(least: number, flag: string, value: string): number {
-	const n = Number(value);
-	if (!Number.isFinite(n) || n < least) throw new UsageError(`--${flag} takes a number of ${least} or more, got "${value}"`);
-	return n;
+  const n = Number(value);
+  if (!Number.isFinite(n) || n < least)
+    throw new UsageError(
+      `--${flag} takes a number of ${least} or more, got "${value}"`,
+    );
+  return n;
 }
 
 const PR_URL = /^https?:\/\/([^/:]+(?::\d+)?\/[^/]+\/[^/]+)\/pulls?\/(\d+)/;
 
 const FLAGS = {
-	pr: { type: "string" },
-	sha: { type: "string" },
-	run: { type: "string" },
-	repo: { type: "string", short: "R" },
-	until: { type: "string", default: "ci" },
-	status: { type: "boolean", default: false },
-	once: { type: "boolean", default: false },
-	workflow: { type: "string", short: "w", multiple: true },
-	"fail-fast": { type: "boolean", default: false },
-	timeout: { type: "string", default: String(TIMEOUT) },
-	interval: { type: "string", default: "10" },
-	settle: { type: "string", default: "0" },
-	lines: { type: "string" },
-	"log-dir": { type: "string" },
-	config: { type: "string" },
-	verbose: { type: "boolean", short: "v", default: false },
-	help: { type: "boolean", short: "h", default: false },
+  pr: { type: "string" },
+  sha: { type: "string" },
+  run: { type: "string" },
+  repo: { type: "string", short: "R" },
+  until: { type: "string", default: "ci" },
+  status: { type: "boolean", default: false },
+  once: { type: "boolean", default: false },
+  workflow: { type: "string", short: "w", multiple: true },
+  "fail-fast": { type: "boolean", default: false },
+  timeout: { type: "string", default: String(TIMEOUT) },
+  interval: { type: "string", default: "10" },
+  settle: { type: "string", default: "0" },
+  lines: { type: "string" },
+  "log-dir": { type: "string" },
+  config: { type: "string" },
+  verbose: { type: "boolean", short: "v", default: false },
+  help: { type: "boolean", short: "h", default: false },
 } as const satisfies ParseArgsOptionsConfig;
 
 function readFlags(args: string[]) {
-	try {
-		return parseArgs({ args, options: FLAGS }).values;
-	} catch (error) {
-		throw new UsageError(error instanceof Error ? error.message : String(error));
-	}
+  try {
+    return parseArgs({ args, options: FLAGS }).values;
+  } catch (error) {
+    throw new UsageError(
+      error instanceof Error ? error.message : String(error),
+    );
+  }
 }
 
 export function parse(args: string[]): Options {
-	const values = readFlags(args);
-	const { sha, run, until } = values;
-	let { pr, repo } = values;
-	if ([sha, pr, run].filter((target) => target !== undefined).length > 1) throw new UsageError("give one of --pr, --sha and --run");
-	const url = PR_URL.exec(pr ?? "");
-	if (url) {
-		repo ??= url[1];
-		pr = url[2];
-	}
-	if (pr !== undefined && !/^\d+$/.test(pr)) throw new UsageError(`--pr takes a number or a pull request URL, got "${pr}"`);
-	if (run !== undefined && !/^\d+$/.test(run)) throw new UsageError(`--run takes a run id, got "${run}"`);
-	if (sha !== undefined && !/^[0-9a-f]{7,40}$/i.test(sha)) throw new UsageError(`--sha takes a commit SHA, got "${sha}"`);
-	if (repo !== undefined && !/^(?:[^/\s]+\/)?[^/\s]+\/[^/\s]+$/.test(repo))
-		throw new UsageError(`--repo takes owner/repo or host/owner/repo, got "${repo}"`);
-	const stage = STAGES.find((name) => name === until);
-	if (!stage) throw new UsageError(`--until takes one of ${STAGES.join(", ")}, got "${until}"`);
-	if (run !== undefined && stage !== "ci") throw new UsageError("--run follows one run, so it takes no --until: use --pr or --sha");
-	return {
-		pr,
-		sha: sha?.toLowerCase(),
-		run,
-		repo,
-		until: stage,
-		status: values.status,
-		once: values.once,
-		workflow: values.workflow ?? [],
-		failFast: values["fail-fast"],
-		timeout: atLeast(1, "timeout", values.timeout) * 1000,
-		interval: atLeast(1, "interval", values.interval) * 1000,
-		settle: atLeast(0, "settle", values.settle) * 1000,
-		lines: values.lines === undefined ? undefined : atLeast(1, "lines", values.lines),
-		logDir: values["log-dir"],
-		config: values.config,
-		verbose: values.verbose,
-		help: values.help,
-	};
+  const values = readFlags(args);
+  const { sha, run, until } = values;
+  let { pr, repo } = values;
+  if ([sha, pr, run].filter((target) => target !== undefined).length > 1)
+    throw new UsageError("give one of --pr, --sha and --run");
+  const url = PR_URL.exec(pr ?? "");
+  if (url) {
+    repo ??= url[1];
+    pr = url[2];
+  }
+  if (pr !== undefined && !/^\d+$/.test(pr))
+    throw new UsageError(
+      `--pr takes a number or a pull request URL, got "${pr}"`,
+    );
+  if (run !== undefined && !/^\d+$/.test(run))
+    throw new UsageError(`--run takes a run id, got "${run}"`);
+  if (sha !== undefined && !/^[0-9a-f]{7,40}$/i.test(sha))
+    throw new UsageError(`--sha takes a commit SHA, got "${sha}"`);
+  if (repo !== undefined && !/^(?:[^/\s]+\/)?[^/\s]+\/[^/\s]+$/.test(repo))
+    throw new UsageError(
+      `--repo takes owner/repo or host/owner/repo, got "${repo}"`,
+    );
+  const stage = STAGES.find((name) => name === until);
+  if (!stage)
+    throw new UsageError(
+      `--until takes one of ${STAGES.join(", ")}, got "${until}"`,
+    );
+  if (run !== undefined && stage !== "ci")
+    throw new UsageError(
+      "--run follows one run, so it takes no --until: use --pr or --sha",
+    );
+  return {
+    pr,
+    sha: sha?.toLowerCase(),
+    run,
+    repo,
+    until: stage,
+    status: values.status,
+    once: values.once,
+    workflow: values.workflow ?? [],
+    failFast: values["fail-fast"],
+    timeout: atLeast(1, "timeout", values.timeout) * 1000,
+    interval: atLeast(1, "interval", values.interval) * 1000,
+    settle: atLeast(0, "settle", values.settle) * 1000,
+    lines:
+      values.lines === undefined
+        ? undefined
+        : atLeast(1, "lines", values.lines),
+    logDir: values["log-dir"],
+    config: values.config,
+    verbose: values.verbose,
+    help: values.help,
+  };
 }
 
 /** What a usage error prints: what is wrong, and a call that is right. */
 export const usage = (problem: string) =>
-	`ci-events: ${problem}\n${USAGE}\nExample: ci-events --pr 123 --until live\nEvery flag: ci-events --help`;
+  `ci-events: ${problem}\n${USAGE}\nExample: ci-events --pr 123 --until live\nEvery flag: ci-events --help`;
