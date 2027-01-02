@@ -20,6 +20,8 @@ export interface Pending {
 	is: "pending";
 	state: "queued" | "running" | "waiting";
 	why: string;
+	/** Only how far it got changes in `why`: a watch tells it once for a stage. */
+	progress?: true;
 }
 /** What a stage says when asked. */
 export type Verdict =
@@ -60,7 +62,8 @@ Target (default: the local HEAD commit):
 Options:
   -R, --repo <[host/]owner/repo>
                            repository (default: GH_REPO, GITHUB_REPOSITORY, else the git remote).
-                           Without a host, it is on the server of the checkout's remote, else on GitHub
+                           Without a host, it is on the server of the checkout's remote, else on GitHub.
+                           github.com/owner/repo names GitHub from a checkout of another server
   -w, --workflow <w>       only this workflow, by name or file (ci.yml); repeatable
       --fail-fast          end at the first failed job
       --timeout <s>        end after this long with exit 4; the same command then continues
@@ -68,7 +71,8 @@ Options:
       --interval <s>       seconds between looks (default 10); longer when GitHub's hourly limit would not last,
                            or when an event tells of the change
       --settle <s>         optional caller-supplied delay after the last run (default 0)
-      --lines <n>          most lines in a failure's cause (default 20)
+      --lines <n>          whole lines in a failure's cause, at most this many (default: those that fit on
+                           an event of 768 bytes, which is what omp shows of a line; 20 when there is no log)
       --log-dir <dir>      where failed jobs' logs go (default: the temporary folder)
       --config <file>      use this file instead of the project's .github/ci-events.json
   -v, --verbose            also print every run and job, with URLs
@@ -78,13 +82,15 @@ Events:
   head         the commit being followed: sha, pr, was (the head before a new push)
   queued       jobs have waited secs for a runner (told at 2, 10 and 30 minutes)
   step_failed  a step failed and its job still runs
-  job_failed   cause (the lines that name it), tasks (which failed), log (the whole log, for grep)
+  job_failed   cause (the lines that name it), more (how many were left out), tasks (which failed), log (the whole
+               log, for grep). A long name of a job ends in …
   passed       a stage before the last one passed: stage, sha
-  waiting      for a change in state, GitHub's limits, or the server to be reachable or to accept the login again
+  waiting      once for each thing a stage waits for: a run or a rollout (--status says how far it is), a change in
+               state, GitHub's limits, or the server to be reachable or to accept the login again
   resumed      this call continues one that was cut short after failures: reported (those it told)
   status       the answer of --status: stage, state, why, and next, url and open_issues as in done
-  done         conclusion, stage, sha, why, next (a command that helps), url (the review that requested changes),
-               open_issues (with --pr, once merged into the default branch: the issues that the pull request closes
+  done         conclusion, stage (the last one reached), sha, why, next (a command that helps), url (the review that
+               requested changes), open_issues (with --pr, once merged into the default branch: the issues that the pull request closes
                and that are still open; next closes them, and why says when they could not be checked)
   tool_error   ci-events itself broke
 
@@ -92,13 +98,14 @@ Exit: 0 passed (or --status answered), 1 failed or cancelled, 2 usage, 3 nothing
 found, or no run), 4 time limit reached or --once pending, 6 blocked until someone acts, 69 the server, the login or
 Node is unavailable, 70 ci-events itself broke.
 
-What live means is the project's .github/ci-events.json on its default branch. Without it, live is
-green CI on the default branch:
+What live means is the project's .github/ci-events.json on its default branch. Without it, --until live ends with the
+stage main, which is green CI on the default branch:
   {"live": {"branch": "deploy", "flux": true}}
   branch: the branch a promotion moves. flux: Flux Kustomizations, read with kubectl, follow it.
   {"live": {"image": "ghcr.io/owner/app", "workflow": "image.yml"}}
   image: the workloads that run it, read with kubectl, run a release with the change, tagged
   <default branch>-<commit>. workflow: the file that builds it; a change it skips is live at once.
+  Without workflow, as when another repository builds the image, live waits for a release with the change.
 
 Login to GitHub: GH_TOKEN, GITHUB_TOKEN, else gh's. Reading CI needs the permissions actions=read,
 contents=read and pull_requests=read, and open_issues needs issues=read.
@@ -109,7 +116,8 @@ On Forgejo, which a remote on the server of FORGEJO_URL selects, everything work
   --run        the number in the run's URL, or the ID that fgj run list prints. The number in the URL goes first
   step_failed  never comes: Forgejo doesn't tell the steps of a job
   job_failed   has the log and its cause when LOKI_URL, set beside the token, names a Loki that keeps the runners' logs
-  open_issues  has the issues that the description names after a closing keyword, such as Closes #12
+  open_issues  has the issues that the description names after a closing keyword, such as Closes #12 or
+               Fixes owner/repo#12. On GitHub, an issue linked to the pull request counts too
   live         with flux, it comes from the commit statuses flux/<kustomization> on the deploy branch. kubectl,
                where it reaches the cluster, only names the Kustomizations to wait for.
                A change that was reverted since is not live
@@ -142,7 +150,8 @@ export interface Options {
 	timeout: number;
 	interval: number;
 	settle: number;
-	lines: number;
+	/** As many as fit on one line when it is not given. */
+	lines?: number;
 	logDir?: string;
 	config?: string;
 	verbose: boolean;
@@ -170,7 +179,7 @@ const FLAGS = {
 	timeout: { type: "string", default: String(TIMEOUT) },
 	interval: { type: "string", default: "10" },
 	settle: { type: "string", default: "0" },
-	lines: { type: "string", default: "20" },
+	lines: { type: "string" },
 	"log-dir": { type: "string" },
 	config: { type: "string" },
 	verbose: { type: "boolean", short: "v", default: false },
@@ -216,7 +225,7 @@ export function parse(args: string[]): Options {
 		timeout: atLeast(1, "timeout", values.timeout) * 1000,
 		interval: atLeast(1, "interval", values.interval) * 1000,
 		settle: atLeast(0, "settle", values.settle) * 1000,
-		lines: atLeast(1, "lines", values.lines),
+		lines: values.lines === undefined ? undefined : atLeast(1, "lines", values.lines),
 		logDir: values["log-dir"],
 		config: values.config,
 		verbose: values.verbose,

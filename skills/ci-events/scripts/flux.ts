@@ -139,5 +139,6 @@ function unfinished(all: number, waiting: readonly string[]): Verdict {
 		is: "pending",
 		state: "running",
 		why: `${all - waiting.length} of ${all} Kustomizations rolled out; waiting for ${waiting.slice(0, NAMED).join(", ")}${more}`,
+		progress: true,
 	};
 }

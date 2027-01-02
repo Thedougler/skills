@@ -28,6 +28,26 @@ const REMEMBERED = 60 * 60_000;
 
 export const short = (sha: string) => sha.slice(0, 10);
 
+const LONGEST_NAME = 60;
+/** A job's name, which has every value of its matrix in it. */
+export const clip = (name: string) => (name.length > LONGEST_NAME ? `${name.slice(0, LONGEST_NAME - 1)}…` : name);
+
+/** The bytes that omp passes on of one line. */
+const LINE = 768;
+/** The same event with only the lines of its cause that fit on one line, the last ones of a `tail`, and how many `more` there are. */
+export function fit<Fields extends { cause: string[] }>(event: string, fields: Fields, tail = false): Fields & { more?: number } {
+	const { cause } = fields;
+	const over = (shown: object) => Buffer.byteLength(JSON.stringify({ event, ...shown })) - LINE;
+	if (over(fields) <= 0) return fields;
+	for (let kept = cause.length - 1; kept > 0; kept--) {
+		const shown = { ...fields, cause: tail ? cause.slice(-kept) : cause.slice(0, kept), more: cause.length - kept };
+		if (over(shown) <= 0) return shown;
+	}
+	const first = cause.at(tail ? -1 : 0) ?? "";
+	const alone = { ...fields, cause: [`${first}…`], ...(cause.length > 1 ? { more: cause.length - 1 } : {}) };
+	return { ...alone, cause: [`${first.slice(0, Math.max(first.length - over(alone), 0))}…`] };
+}
+
 const NAMED = 5;
 /** The first few of these, and how many more there are. */
 export function named(names: readonly string[], separator = ", ") {

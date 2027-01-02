@@ -2,7 +2,7 @@
 import { cause, plain, type StepTimes } from "./cause.ts";
 import { type Api, HttpError, optional, type World } from "./github.ts";
 import type { Options, Pending } from "./options.ts";
-import { named, type Report, short } from "./report.ts";
+import { clip, fit, named, type Report, short } from "./report.ts";
 
 export interface Run {
 	id: number;
@@ -48,6 +48,8 @@ const MINUTE = 60 * SECOND;
 export const SLOW = 30 * SECOND;
 /** When a wait for a runner is told. */
 const QUEUE_TOLD = [2 * MINUTE, 10 * MINUTE, 30 * MINUTE];
+/** The most lines of a cause when no --lines is given. */
+const LINES = 20;
 /** The most of one line of a cause: an annotation can hold a page. */
 const LONGEST = 500;
 
@@ -148,7 +150,7 @@ export class Runs {
 		return (this.#failedJobs.get(run.id) ?? []).length > 0;
 	}
 
-	/** The failed jobs of these runs, by name. */
+	/** The failed jobs of these runs, by clipped name. */
 	failures(runs: readonly Run[]) {
 		return named(runs.flatMap((run) => (this.hasFailedJob(run) ? (this.#failedJobs.get(run.id) ?? []) : [run.name])));
 	}
@@ -184,21 +186,21 @@ export class Runs {
 				this.jobsOpen = true;
 				if (job.status === "in_progress") {
 					running = true;
-					doing.push(`${job.name} running ${this.#secondsSince(job.started_at)} s`);
+					doing.push(`${clip(job.name)} running ${this.#secondsSince(job.started_at)} s`);
 					for (const step of failedSteps(job))
-						await this.#report.tell(`step:${job.id}:${step.number}`, "step_failed", { job: job.name, step: step.name });
-				} else if (job.status === "waiting") doing.push(`${job.name} waiting for an approval or a timer`);
+						await this.#report.tell(`step:${job.id}:${step.number}`, "step_failed", { job: clip(job.name), step: step.name });
+				} else if (job.status === "waiting") doing.push(`${clip(job.name)} waiting for an approval or a timer`);
 				else {
 					const secs = this.#secondsSince(job.created_at);
-					doing.push(`${job.name} waiting ${secs} s for a runner`);
+					doing.push(`${clip(job.name)} waiting ${secs} s for a runner`);
 					const level = QUEUE_TOLD.filter((limit) => secs * SECOND >= limit).length;
 					const key = `queued:${job.id}:${level}`;
-					if (level > 0 && !this.#report.told(key)) queued.push({ key, name: job.name, secs });
+					if (level > 0 && !this.#report.told(key)) queued.push({ key, name: clip(job.name), secs });
 				}
 			}
 			const names = jobs
 				.filter((job) => job.status === "completed" && !passed(job.conclusion) && job.conclusion !== "cancelled")
-				.map((job) => job.name);
+				.map((job) => clip(job.name));
 			this.#failedJobs.set(run.id, names);
 			if (!over) {
 				if (jobs.length === 0)
@@ -236,6 +238,7 @@ export class Runs {
 			is: "pending",
 			state: running ? "running" : this.jobsOpen ? "queued" : "waiting",
 			why: named(doing, "; ") || "its runs are starting",
+			progress: true,
 		};
 	}
 
@@ -249,13 +252,16 @@ export class Runs {
 			await this.#report.tell(`end:${id}`, "job", { job: name, id, conclusion, secs: seconds(started_at, completed_at), url: html_url });
 		}
 		if (passed(job.conclusion) || job.conclusion === "cancelled" || this.#report.told(`job:${job.id}`)) return;
-		const { log, ...why } = await this.#diagnose(job);
-		// The long `cause` comes after the rest: a harness that cuts the line, as omp does at 768 bytes, still passes on `log` and `tasks`.
-		const fields = { job: job.name, id: job.id, run: run.id, sha: short(run.head_sha), log, ...why };
-		await this.#report.tell(`job:${job.id}`, "job_failed", fields, `${job.name} failed${log ? ` (${log})` : ""}`);
+		const { log, tail, ...why } = await this.#diagnose(job);
+		const name = clip(job.name);
+		// The long `cause` comes after the rest: a notification that cuts the line, as omp's does, still passes on `log`.
+		const fields = { job: name, id: job.id, run: run.id, sha: short(run.head_sha), log, ...why };
+		const shown = log && this.#options.lines === undefined ? fit("job_failed", fields, tail) : fields;
+		await this.#report.tell(`job:${job.id}`, "job_failed", shown, `${name} failed${log ? ` (${log})` : ""}`);
 	}
 
 	async #diagnose(job: Job) {
+		const most = this.#options.lines ?? LINES;
 		const missing: string[] = [];
 		const readable = async <T>(what: string, answer: Promise<T>): Promise<T | null> => {
 			try {
@@ -269,21 +275,22 @@ export class Runs {
 		const annotations = await readable("annotations", this.#api.get<Annotation[]>(`check-runs/${job.id}/annotations?per_page=50`));
 		const text = await readable("log", this.#api.text(`actions/jobs/${job.id}/logs`));
 		const step = failedSteps(job)[0];
-		const { tasks, lines } = text === null ? { tasks: [], lines: [] } : cause(text, step, this.#options.lines);
+		const { tasks, lines, tail } = text === null ? { tasks: [], lines: [], tail: false } : cause(text, step, most);
 		const said = (annotations ?? []).filter(
 			(a) => a.annotation_level === "failure" && !a.message.startsWith("Process completed with exit code"),
 		);
 		// GitHub files a message that belongs to no file under `.github`; the log holds those already.
 		const located = said.filter((a) => a.path !== ".github").map((a) => `${a.path}:${a.start_line}: ${a.message}`);
-		const found = [...located, ...(lines.length > 0 ? lines : said.map((a) => a.message))];
+		const found = located.length === 0 && lines.length > 0 ? lines : [...located, ...(lines.length > 0 ? lines : said.map((a) => a.message))];
 		return {
 			...(step ? { step: step.name.split("\n")[0]?.slice(0, 80) } : {}),
 			...(tasks.length > 0 ? { tasks } : {}),
 			cause:
 				found.length > 0
-					? found.slice(0, this.#options.lines).map((line) => line.slice(0, LONGEST))
+					? found.slice(0, most).map((line) => line.slice(0, LONGEST))
 					: [this.#api.noLog(job.html_url)],
 			...(missing.length > 0 ? { missing } : {}),
+			tail: tail && found === lines,
 			log: text === null ? null : await this.#report.save(`${job.id}.log`, plain(text)),
 		};
 	}

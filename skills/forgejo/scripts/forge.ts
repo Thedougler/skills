@@ -110,7 +110,9 @@ async function failedLogs(forgejo: Forgejo, run: Run, job: string | undefined): 
 		const args = ["--run", number, "--once", "--log-dir", folder, "-R", `${new URL(run.html_url).hostname}/${await forgejo.repo()}`];
 		const { exit, out, err } = await (installed ? capture("ci-events", args) : capture(process.execPath, [beside, ...args]));
 		const events = out.split("\n").filter(Boolean).map((line) => JSON.parse(line));
-		const failed = events.filter(({ event, id, job: name }) => event === "job_failed" && (!job || job === name || job === String(id)));
+		// ci-events ends a long name in `…`.
+		const asked = (name: string) => job === name || (name.endsWith("…") && job?.startsWith(name.slice(0, -1)));
+		const failed = events.filter(({ event, id, job: name }) => event === "job_failed" && (!job || asked(name) || job === String(id)));
 		for (const { job: name, log } of failed) {
 			if (log) process.stdout.write(`==> ${name} <==\n${readFileSync(log, "utf8").trimEnd()}\n`);
 			else console.error(`forge: the log of ${name} can't be had: read it at ${run.html_url}`);

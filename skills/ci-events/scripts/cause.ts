@@ -5,19 +5,23 @@ const ANSI = /\x1b\[[0-9;]*[A-Za-z]/g;
 const STAMP = /^\uFEFF?(\d{4}-\d\d-\d\dT[\d:.]+Z) ?/;
 /** What a task runner puts before each line: mise and concurrently `[task] `, turbo `pkg:task: `, BuildKit `#12 `. */
 const LABEL = /^(?:\[([\w@./:-]+)\]|([\w@./-]+:[\w-]+):|(#\d+)) ?/;
-/** A task's own last word: it says that the task failed, never why. */
+/** A task's own last word, and that of mise: it says that a task failed, never why. */
 const TRAILER =
-	/^(?:ERROR task failed|ERROR: process .* did not complete|exited with (?:status|code) \d+|Finished in \S+)|Process completed with exit code|ELIFECYCLE|Command failed with exit code|The process '.*' failed with exit code/;
+	/^(?:ERROR task failed|ERROR \d+ task\(s\) failed|ERROR: process .* did not complete|exited with (?:status|code) \d+|Finished in \S+)|Process completed with exit code|ELIFECYCLE|Command failed with exit code|The process '.*' failed with exit code/;
+/** The command that mise shows before it runs it. */
+const ECHO = /^\$ /;
 const TASK_FAILED = /^(?:ERROR\b|exited with (?:status|code) [1-9])/;
 /** One line per failed test, as test runners print at the end. */
 const SUMMARY = /^(?:FAILED|ERROR) \S+(?:::| - )|^FAIL:? \S|^--- FAIL: |^\s*[✘✖×●] (?!\d)|^not ok \d|^test .* \.\.\. FAILED/;
 /** A program's own error message, as pytest quotes it from the output that a failed assertion holds: it says why the summary's test failed. */
 const QUOTED = /^E {2,}\[?(?:error|fatal)\]?:/i;
 const ERROR =
-	/(?:^|[\s[(:])(?:error|fatal|panic|exception|failed|fail|failure)(?:\[[\w-]+\])?(?:[\s:\])]|$)|\w(?:Error|Exception)\b|^E {2,}|panicked at|\b[1-9]\d* (?:errors?|failures?|violations?)\b|command not found|No such file|Permission denied|would reformat|timed out/i;
+	/(?:^|[\s[(:])(?:error|fatal|panic|exception|failed|fail|failure)(?:\[[\w-]+\])?(?:[\s:\])]|$)|\w(?:Error|Exception)\b|^E {2,}|panicked at|\b[1-9]\d* (?:errors?|failures?|violations?)\b|command not found|No such file|Permission denied|would reformat|timed out|[✗✘]/i;
 /** A count of nothing, or a line about failure that is not one. */
 const FINE =
 	/\b(?:0|no) (?:errors?|failures?|failed|violations?|problems?)\b|\b(?:errors?|failures?|failed|violations?|invalid): ?0\b|continue-on-error|fail-fast|\bPASS(?:ED)?\b|[✓✔]/i;
+/** A check that passed, between the lines of one that failed. */
+const PASSED = /^\s*(?:ok\b|[✓✔])/;
 const LONGEST = 300;
 const LINES_AFTER = 3;
 
@@ -31,6 +35,8 @@ export interface Cause {
 	tasks: string[];
 	/** The lines that name the cause first; the failed task's last lines when none does. */
 	lines: string[];
+	/** No line names the cause: these are the last ones, so the end tells most. */
+	tail: boolean;
 }
 
 export const plain = (log: string) => log.replace(ANSI, "");
@@ -73,9 +79,10 @@ export function cause(log: string, step: StepTimes | undefined, most: number): C
 	const labels = new Set(lines.map((line) => line.label).filter(Boolean));
 	const failed = new Set(lines.filter((line) => line.label && TASK_FAILED.test(line.bare)).map((line) => line.label));
 	const tasks = labels.size > 1 ? [...failed] : [];
-	const own = (tasks.length > 0 ? lines.filter((line) => failed.has(line.label)) : lines).filter(
-		(line) => /[\p{L}\p{N}]/u.test(line.bare) && !TRAILER.test(line.bare),
-	);
+	const telling = lines.filter((line) => /[\p{L}\p{N}]/u.test(line.bare) && !TRAILER.test(line.bare) && !ECHO.test(line.bare));
+	const labelled = tasks.length > 0 ? telling.filter((line) => failed.has(line.label)) : telling;
+	// A task that runs alone can print without its label.
+	const own = labelled.length > 0 ? labelled : telling.filter((line) => !line.label);
 	// One failed task is named once, in `tasks`.
 	const texts = own.map((line) => (tasks.length === 1 ? line.bare : line.text).slice(0, LONGEST));
 
@@ -83,8 +90,10 @@ export function cause(log: string, step: StepTimes | undefined, most: number): C
 	const picked = new Set<string>([...(quoted ? [quoted] : []), ...texts.filter((text) => SUMMARY.test(text))]);
 	texts.forEach((text, i) => {
 		if (!ERROR.test(text) || FINE.test(text)) return;
-		for (const near of texts.slice(i, i + 1 + LINES_AFTER)) picked.add(near);
+		texts.slice(i, i + 1 + LINES_AFTER).forEach((near, after) => {
+			if (!PASSED.test(own[i + after]?.bare ?? "")) picked.add(near);
+		});
 	});
 	const told = picked.size > 0 ? [...picked] : texts.slice(-Math.max(most - reported.length, 1));
-	return { tasks, lines: [...new Set([...reported, ...told])].slice(0, most) };
+	return { tasks, lines: [...new Set([...reported, ...told])].slice(0, most), tail: picked.size === 0 && reported.length === 0 };
 }

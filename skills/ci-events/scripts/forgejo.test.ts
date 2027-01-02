@@ -157,6 +157,18 @@ test("a review on Forgejo that requests changes is named, until the next commit 
 	assert.match(String(dismissed.events.at(-1)?.why), /draft/);
 });
 
+test("a draft pull request on Forgejo with green checks is blocked, and the command that makes it ready is named", async () => {
+	const pulled = recorded.pulls.find((p) => p.number === 6) as Json;
+	const forge = forgejo(AFTER, {
+		over: (path) =>
+			path === "pulls/6" ? { ...pulled, state: "open", merged: false, merged_at: null, draft: true, head: { ...pulled.head, sha: pulled.refs_head } } : undefined,
+	});
+	const { exit, last } = await forge.ask("--pr", "6", "--until", "merged");
+	assert.equal(exit, 6);
+	assert.equal(last.why, "the pull request is a draft");
+	assert.equal(last.next, "fgj pr ready 6 -R git.example.org/o/r");
+});
+
 test("one command follows a pull request on Forgejo from its push to the rollout that fails", async () => {
 	const forge = forgejo("2026-12-28T17:43:12-07:00");
 	assert.equal((await forge.ask("--pr", "6", "--until", "live")).exit, 1);
@@ -293,24 +305,32 @@ test("a failed job's line that is cut at 768 bytes still has its log, its tasks 
 		"[lint:test] exited with status 1",
 		"[lint:test] ERROR task failed",
 	];
-	const failure = async (lines: string[]) => {
+	const job = `checks (${["yaml", "test", "shell", "python", "markdown", "ansible", "docker", "helm", "go", "rust", "ts", "sql"].map((name) => `lint:${name}`).join(" ")})`;
+	const failure = async (lines: string[], ...args: string[]) => {
 		const loki = forgejo(AFTER, {
 			env: { LOKI_URL: "http://loki.example.org" },
 			over: (path) => {
+				if (path === "actions/tasks") return { workflow_runs: recorded.tasks.map((task) => (task.id === 326 ? { ...task, name: job } : task)) };
 				if (path !== "http://loki.example.org") return;
 				const log = ["[ci/checks] ⭐ Run Main scripts/ci-run $TASKS", ...lines.map((line) => `[ci/checks]   | ${line}`), "[ci/checks]   ❌  Failure - Main scripts/ci-run $TASKS", "[ci/checks] 🏁  Job failed"];
 				return { data: { result: [{ stream: { k8s_pod_name: "runner-1" }, values: log.map((text, i) => [String(1e18 + i * 1000), text]).reverse() }] } };
 			},
 		});
-		await loki.ask("--run", "9");
+		await loki.ask("--run", "9", ...args);
 		return loki.events.find(({ event }) => event === "job_failed") as Json;
 	};
 
 	const one = await failure(printed);
-	assert.deepEqual(one.cause.slice(0, 2), [explains, summary]);
-	const arrives = JSON.stringify(one).slice(0, 768);
-	assert.ok(one.log && arrives.includes(JSON.stringify(one.log)), arrives);
-	assert.ok(arrives.includes('"tasks":["lint:test"]'), arrives);
+	const line = JSON.stringify(one);
+	assert.ok(Buffer.byteLength(line) <= 768, line);
+	assert.equal(one.cause[0], explains);
+	assert.deepEqual(one.tasks, ["lint:test"]);
+	assert.equal([...one.job].length, 60);
+	assert.ok(one.job.endsWith("…"), one.job);
+	const whole = await failure(printed, "--lines", "20");
+	assert.equal(whole.more, undefined);
+	assert.deepEqual(whole.cause.slice(0, 2), [explains, summary]);
+	assert.equal(one.cause.length + one.more, whole.cause.length);
 
 	const two = await failure([...printed, "[lint:yaml] ERROR task failed"]);
 	assert.equal(two.cause[0], `[lint:test] ${explains}`);

@@ -82,5 +82,5 @@ export function rollout(running: readonly Release[], image: string, contains: (c
 		waiting.push(`${metadata.name} is rolling out ${tag}`);
 	}
 	if (waiting.length === 0) return { is: "passed", workloads: running.length };
-	return { is: "pending", state: "running", why: waiting.join("; ") };
+	return { is: "pending", state: "running", why: waiting.join("; "), progress: true };
 }

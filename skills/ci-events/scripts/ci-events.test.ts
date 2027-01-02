@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import { cause } from "./cause.ts";
 import { rollout } from "./flux.ts";
+import { fit } from "./report.ts";
 import { main } from "./watch.ts";
 
 const START = Date.parse("2026-12-23T00:00:00Z");
@@ -85,6 +86,7 @@ const failedJob = job({
 	steps: [{ name: "Run checks", number: 2, status: "completed", conclusion: "failure", started_at: at(1), completed_at: at(29) }],
 });
 const config = (live: Json): Reply => ({ body: { content: Buffer.from(JSON.stringify({ live })).toString("base64") } });
+const NO_ROLLOUT = "no rollout to follow: .github/ci-events.json names none";
 
 /** A GitHub that answers from `answer(path, seconds since START)`, with ETags, and a clock that moves only by sleeping. */
 function fake(answer: Answer, over: Json = {}, startAt = 0) {
@@ -158,6 +160,7 @@ test("a failure names its cause first, also when tasks print in parallel or no l
 			"clusters/factory.yaml: ConfigMap factory: host-pins: error: cel: per-program cost limit exceeded",
 			"kyverno: 25 ValidatingPolicies, 1 violations",
 		],
+		tail: false,
 	});
 
 	const buildkit = cause(
@@ -199,6 +202,38 @@ test("a failure names its cause first, also when tasks print in parallel or no l
 		20,
 	);
 	assert.deepEqual(sameSecond.lines, ["Resolve the conflict markers listed above.", "AGENTS.md:5:<<<<<<< before updating"]);
+});
+
+test("a cause is never the task summary line, and a task's unlabelled lines count when its labelled lines hold nothing else", () => {
+	const agent = cause(
+		"task.agentModelOverrides.seance: there is no such agent\nERROR 1 task(s) failed:\n[test:omp] exited with status 1\n[test:omp] ERROR task failed",
+		undefined,
+		20,
+	);
+	assert.ok(agent.lines.includes("task.agentModelOverrides.seance: there is no such agent"), JSON.stringify(agent));
+	assert.ok(!agent.lines.some((line) => line.startsWith("ERROR 1 task(s) failed")), JSON.stringify(agent));
+});
+
+test("a cause is never a command echo, and the task's unlabelled lines name it", () => {
+	const echoed = cause(
+		"[lint:a] ok\n[e2e] $ scripts/e2e\nsetting up\nno node was ready\nERROR 1 task(s) failed:\n[e2e] exited with status 1\n[e2e] ERROR task failed",
+		undefined,
+		20,
+	);
+	assert.deepEqual(echoed.tasks, ["e2e"]);
+	assert.ok(echoed.lines.includes("no node was ready"), JSON.stringify(echoed));
+	assert.ok(!echoed.lines.some((line) => line.includes("$ scripts/e2e")), JSON.stringify(echoed));
+});
+
+test("a cross names a cause, a check that passed is none, and without an error the last lines are kept", () => {
+	const crossed = cause('Errors: 0, Skipped: 101\nsubstitution: ✗ variable not set: "link"\nok the next check', undefined, 20);
+	assert.deepEqual([crossed.lines, crossed.tail], [['substitution: ✗ variable not set: "link"'], false]);
+
+	const quiet = cause([...Array.from({ length: 30 }, (_, i) => `step ${i} ${"x".repeat(60)}`), "there is no such agent"].join("\n"), undefined, 20);
+	assert.equal(quiet.tail, true);
+	const shown = fit("job_failed", { cause: quiet.lines }, quiet.tail);
+	assert.equal(shown.cause.at(-1), "there is no such agent");
+	assert.equal(shown.cause.length + (shown.more ?? 0), 20);
 });
 
 const kustomization = (name: string, revision: string, ready = "True", reason = "ReconciliationSucceeded"): Json => ({
@@ -441,7 +476,8 @@ test("a watch waits for the review of the new commit, then for the draft to end,
 	const github = scenario(true);
 	assert.equal(await main(["-R", "o/r", "--pr", "5", "--until", "live"], github.world), 0);
 	assert.equal(github.events.at(-1)?.event, "done");
-	assert.equal(github.events.at(-1)?.stage, "live");
+	assert.equal(github.events.at(-1)?.stage, "main");
+	assert.equal(github.events.at(-1)?.why, NO_ROLLOUT);
 	assert.ok(!JSON.stringify(github.events).includes("gh pr ready"));
 	const waits = github.events.filter((event) => event.event === "waiting" && event.stage === "merged").map((event) => String(event.for));
 	const first = waits.findIndex((why) => /review of the new commit/.test(why));
@@ -593,7 +629,7 @@ test("a watch that can't get further ends at once and says why", async () => {
 	}
 });
 
-test("without a project file, live is green CI on the default branch, on the merge or a newer commit", async () => {
+test("without a project file, live ends on green CI on the default branch, and says that no rollout is followed", async () => {
 	const push = (over: Json) => run({ event: "push", ...over });
 	const answer = green({ state: "closed", merged: true, merged_at: at(-600), merge_commit_sha: MERGE }, (path) => {
 		if (path === `compare/${MERGE}...${NEWER}`) return { body: { status: "ahead" } };
@@ -609,7 +645,45 @@ test("without a project file, live is green CI on the default branch, on the mer
 	});
 	const github = fake(answer);
 	assert.equal(await main(["-R", "o/r", "--pr", "5", "--until", "live"], github.world), 0);
-	assert.deepEqual(github.events.at(-1), { event: "done", conclusion: "success", stage: "live", sha: NEWER.slice(0, 10) });
+	assert.deepEqual(github.events.at(-1), { event: "done", conclusion: "success", stage: "main", sha: NEWER.slice(0, 10), why: NO_ROLLOUT });
+
+	const status = fake(answer);
+	await main(["-R", "o/r", "--pr", "5", "--status"], status.world);
+	const last = status.events.at(-1) as Json;
+	assert.equal(last.stage, "main");
+	assert.equal(last.state, "passed");
+	assert.equal(last.why, NO_ROLLOUT);
+});
+
+test("a stage whose run on main takes 120 s prints one waiting line while it runs", async () => {
+	const github = landed(closes([]));
+	assert.equal(await main(["-R", "o/r", "--pr", "5", "--until", "live"], github.world), 0);
+	assert.deepEqual(
+		github.events.filter((event) => event.event === "waiting").map((event) => event.stage),
+		["main"],
+	);
+});
+
+test("a project that names only its image is live once its workloads run a release with the change, though no image build ran", async () => {
+	const push = (over: Json) => run({ event: "push", head_sha: MERGE, created_at: at(5), ...ended("success", 60), ...over });
+	const other = { ...deployment("other", "1"), spec: { template: { spec: { containers: [{ image: "ghcr.io/o/app-two:main-1" }] } } } };
+	const github = fake(
+		green({ state: "closed", merged: true, merged_at: at(0), merge_commit_sha: MERGE }, (path) => {
+			if (path.includes("ci-events.json")) return config({ image: "ghcr.io/o/app" });
+			if (path.includes("event=push")) return { body: { workflow_runs: [push({ id: 2 })] } };
+			if (/^actions\/runs\/\d+\/jobs/.test(path)) return { body: { jobs: [] } };
+			if (path.startsWith(`compare/${MERGE}...`))
+				return { body: { status: NEWER.startsWith(path.split("...")[1] ?? "") ? "ahead" : "behind" } };
+		}),
+		{
+			exec: async () =>
+				JSON.stringify({ items: [other, deployment("app", github.seconds() < 900 ? release(DEPLOYED) : release(NEWER))] }),
+		},
+	);
+	assert.equal(await main(["-R", "o/r", "--pr", "5", "--until", "live", "--timeout", "4000"], github.world), 0);
+	assert.equal(github.events.at(-1)?.event, "done");
+	assert.equal(github.events.at(-1)?.stage, "live");
+	assert.ok(github.seconds() >= 900 && github.seconds() <= 1000, `ended after ${github.seconds()} s`);
 });
 
 const linkedIssue = (number: number, state: string, nameWithOwner = "o/r") => ({ number, state, repository: { nameWithOwner } });
@@ -645,8 +719,9 @@ test("a watch that ends live names the linked issues still open, asks GitHub onc
 	assert.deepEqual(open.events.at(-1), {
 		event: "done",
 		conclusion: "success",
-		stage: "live",
+		stage: "main",
 		sha: NEWER.slice(0, 10),
+		why: NO_ROLLOUT,
 		open_issues: ["#317", "o/other#4"],
 		next: "gh issue close 317 -R o/r && gh issue close 4 -R o/other",
 	});
@@ -654,7 +729,7 @@ test("a watch that ends live names the linked issues still open, asks GitHub onc
 
 	const closed = landed(closes([linkedIssue(9, "CLOSED"), linkedIssue(10, "CLOSED")]));
 	assert.equal(await main(["-R", "o/r", "--pr", "5", "--until", "live"], closed.world), 0);
-	assert.deepEqual(closed.events.at(-1), { event: "done", conclusion: "success", stage: "live", sha: NEWER.slice(0, 10) });
+	assert.deepEqual(closed.events.at(-1), { event: "done", conclusion: "success", stage: "main", sha: NEWER.slice(0, 10), why: NO_ROLLOUT });
 
 	const refused: Record<string, Reply> = {
 		"a 403": { status: 403, body: { message: "Resource not accessible by integration" } },
@@ -718,7 +793,7 @@ test("a stage that ran for more than five minutes is not given up in the moment 
 				push({ id: 3, name: "image", workflow_id: 8, ...endsAt(t, 336) }),
 				push({ id: 2, name: "mirror", ...endsAt(t, 62) }),
 			]),
-			`done live ${MERGE.slice(0, 10)}`,
+			`done main ${MERGE.slice(0, 10)}`,
 		],
 		[
 			"a green run after a red one",
@@ -802,7 +877,7 @@ test("a commit pushed without a pull request is followed from the default branch
 			return { body: { workflow_runs: [run({ event: "push", head_sha: MERGE, ...ended("success", -500) })] } };
 	});
 	assert.equal(await main(["-R", "o/r", "--sha", MERGE, "--until", "live"], github.world), 0);
-	assert.deepEqual(brief(github.events).at(-1), `done live ${MERGE.slice(0, 10)}`);
+	assert.deepEqual(brief(github.events).at(-1), `done main ${MERGE.slice(0, 10)}`);
 });
 
 test("a pull request with auto-merge on is waited for as long as it takes", async () => {
@@ -898,8 +973,8 @@ test("a project that ships an image is live once its workloads run a release wit
 	}
 });
 
-test("a project file that names half a way to go live is refused with an example", async () => {
-	for (const live of [{ image: "ghcr.io/o/app" }, { workflow: "image.yml" }, { image: "ghcr.io/o/app", workflow: "image.yml", flux: true }]) {
+test("a project file that names a workflow alone is refused with an example", async () => {
+	for (const live of [{ workflow: "image.yml" }, { image: "ghcr.io/o/app", workflow: "image.yml", flux: true }]) {
 		const github = fake(green({}, (path) => (path.includes("ci-events.json") ? config(live) : undefined)));
 		assert.equal(await main(["-R", "o/r", "--pr", "5", "--until", "live"], github.world), 2, JSON.stringify(live));
 		assert.match(github.notes.join("\n"), /ci-events\.json.*"image".*"workflow"/s);

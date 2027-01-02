@@ -54,7 +54,7 @@ interface Ref {
 interface Live {
 	branch?: string;
 	flux?: boolean;
-	/** The image that carries the project to a cluster, and the workflow file that builds it on the default branch. */
+	/** The image that carries the project to a cluster, and the workflow file that builds it on the default branch; none when another repository does. */
 	image?: string;
 	workflow?: string;
 }
@@ -207,10 +207,18 @@ class Watch {
 		}
 		const { branch, flux, image, workflow } = live;
 		const strings = [branch, image, workflow].every((value) => ["undefined", "string"].includes(typeof value));
-		const oneWay = image === undefined ? workflow === undefined : workflow !== undefined && branch === undefined && flux === undefined;
+		const oneWay = image === undefined ? workflow === undefined : branch === undefined && flux === undefined;
 		if (!strings || !["undefined", "boolean"].includes(typeof flux) || !oneWay)
 			throw new UsageError(`${file ?? CONFIG} is not like ${EXAMPLE}`);
 		return live;
+	}
+
+	/** The command line of the server, and what goes before a repository's name in it. */
+	get #cli() {
+		return this.#api.forge.name === "GitHub" ? "gh" : "fgj";
+	}
+	get #server() {
+		return this.#api.forge.host ? `${this.#api.forge.host}/` : "";
 	}
 
 	/** The merged change; every stage after `merged` has one. */
@@ -328,9 +336,7 @@ class Watch {
 		const reviewed = await this.#reviewed(pull);
 		if (reviewed) return reviewed.is === "pending" && this.#conflicts() ? conflict : reviewed;
 		if (pull.draft)
-			return this.#api.forge.name === "GitHub"
-				? { is: "blocked", why: "the pull request is a draft", next: `gh pr ready ${pull.number} -R ${this.#api.repo}` }
-				: { is: "blocked", why: "the pull request is a draft: take `WIP:` off its title" };
+			return { is: "blocked", why: "the pull request is a draft", next: `${this.#cli} pr ready ${pull.number} -R ${this.#server}${this.#api.repo}` };
 		const facts = `merge state: ${pull.mergeable_state}${elsewhere ? `, base: ${pull.base.ref}` : ""}`;
 		const waiting = (why: string): Verdict => ({ is: "pending", state: "waiting", why: `CI passed, not merged yet; ${why}` });
 		if (pull.auto_merge) return waiting(`auto-merge is on (${facts})`);
@@ -492,8 +498,8 @@ class Watch {
 		return names;
 	}
 
-	async #imageRollout(image: string): Promise<Verdict> {
-		const { workflow } = this.#live;
+	/** What keeps the image from having the change; null once its workflow passed. */
+	async #unbuilt(workflow: string): Promise<Verdict | null> {
 		const { at, branch } = this.#merge;
 		const builds: Run[] = [];
 		for (const run of await this.#runs.since(branch, "push", at))
@@ -505,9 +511,15 @@ class Watch {
 			if (builds.some((run) => run.status !== "completed")) return doing;
 			return { is: "failed", why: `no release has the change: ${workflow} did not pass on ${branch}` };
 		}
+		return null;
+	}
+
+	async #imageRollout(image: string): Promise<Verdict> {
+		const unbuilt = this.#live.workflow && (await this.#unbuilt(this.#live.workflow));
+		if (unbuilt) return unbuilt;
 		const items = await this.#cluster<Workload>(WORKLOADS);
 		if (!Array.isArray(items)) return items;
-		const running = releases(items, image, branch);
+		const running = releases(items, image, this.#merge.branch);
 		return imageRollout(running, image, await this.#containing(running.map(({ commit }) => commit)));
 	}
 
@@ -584,7 +596,7 @@ class Watch {
 		const { pr } = this.#options;
 		// A pull request into another branch closes no issue.
 		if (!pr || !this.#place.merge || this.#place.merge.branch !== this.#pull?.base.repo.default_branch) return {};
-		const { repo: own, forge } = this.#api;
+		const { repo: own } = this.#api;
 		// Where the change stands is known, so its answer waits for no rate limit and no outage.
 		this.#api.retryInterval = null;
 		const unchecked = (what: string) => ({ why: `${why ? `${why}; ` : ""}could not check the linked issues: ${what}` });
@@ -599,27 +611,34 @@ class Watch {
 			issues.map(({ repo, number }) => `${repo.toLowerCase() === own.toLowerCase() ? "" : repo}#${number}`);
 		const open = linked.filter((issue) => issue.open);
 		const unread = linked.filter((issue) => issue.open === null);
-		const close = forge.name === "GitHub" ? "gh issue close" : "fgj issue close";
-		const server = forge.host ? `${forge.host}/` : "";
 		return {
 			...(open.length > 0 ? { open_issues: names(open) } : {}),
-			...(open.length > 0 && arrived ? { next: open.map(({ repo, number }) => `${close} ${number} -R ${server}${repo}`).join(" && ") } : {}),
+			...(open.length > 0 && arrived ? { next: open.map(({ repo, number }) => `${this.#cli} issue close ${number} -R ${this.#server}${repo}`).join(" && ") } : {}),
 			...(unread.length > 0 ? unchecked(named(names(unread))) : {}),
 		};
+	}
+
+	/** Where a change that passed every stage stands: live only where the project names a rollout, or the change needs none. */
+	#arrived(verdict: Verdict): { stage: Stage; why?: string } {
+		const until = this.#options.status ? "live" : this.#options.until;
+		const why = "why" in verdict ? verdict.why : undefined;
+		if (until !== "live" || this.#stages.includes("live") || ("skipped" in verdict && verdict.skipped)) return { stage: until, why };
+		return { stage: this.#place.stage, why: why ?? `no rollout to follow: ${CONFIG} names none` };
 	}
 
 	/** Ask once where the change stands. */
 	async answer(): Promise<number> {
 		const verdict = await this.#judge();
 		const { stage, head, merge } = this.#place;
-		const issues = await this.#openIssues(verdict.is === "passed", "why" in verdict ? verdict.why : undefined);
+		// A change without a merge ends at its CI.
+		const at = verdict.is === "passed" && merge ? this.#arrived(verdict) : { stage, why: "why" in verdict ? verdict.why : undefined };
+		const issues = await this.#openIssues(verdict.is === "passed", at.why);
 		this.#report.print("status", {
 			pr: this.#pr && Number(this.#pr),
 			sha: short(merge?.sha ?? head),
-			// All stages of a merged change passed: it is live. A change without a merge ends at its CI.
-			stage: verdict.is === "passed" && merge ? "live" : stage,
+			stage: at.stage,
 			state: verdict.is === "pending" ? verdict.state : verdict.is,
-			...("why" in verdict ? { why: verdict.why } : {}),
+			...(at.why ? { why: at.why } : {}),
 			...("next" in verdict ? { next: verdict.next } : {}),
 			...("url" in verdict ? { url: verdict.url } : {}),
 			...issues,
@@ -636,7 +655,6 @@ class Watch {
 		let paid = -1;
 		let changed = this.#world.now();
 		let why: string | undefined;
-		let said = "";
 		let pause: AbortController | undefined;
 		if (!once && this.#pr && this.#api.forge.name === "GitHub")
 			this.#listener = this.#world.listen?.(this.#api.repo, this.#pr, () => {
@@ -653,10 +671,8 @@ class Watch {
 					this.#report.print("done", { conclusion: "pending", stage, sha: short(this.#reached || head), why });
 					return EXIT.timeout;
 				}
-				if ((stage !== "ci" || why.startsWith("no workflow run")) && why !== said) {
-					this.#report.print("waiting", { stage, for: why });
-					said = why;
-				}
+				if (stage !== "ci" || why.startsWith("no workflow run"))
+					await this.#report.tell(`waiting:${stage}:${head}:${verdict.progress ? "" : why}`, "waiting", { stage, for: why });
 				if (this.#api.changes !== changes) changed = this.#world.now();
 				const interval = this.#interval(this.#world.now() - changed, this.#api.paid !== paid);
 				({ changes, paid } = this.#api);
@@ -698,8 +714,9 @@ class Watch {
 			return done("blocked", EXIT.blocked, {
 				why: `CI passed, but ${at.sha} is in no pull request and not on the default branch, so it goes no further`,
 			});
-		const issues = await this.#openIssues(true, "why" in facts ? facts.why : undefined);
-		return done("success", EXIT.success, { stage: until, ...facts, ...issues });
+		const arrived = this.#arrived(verdict);
+		const issues = await this.#openIssues(true, arrived.why);
+		return done("success", EXIT.success, { ...facts, ...arrived, ...issues });
 	}
 }
 
