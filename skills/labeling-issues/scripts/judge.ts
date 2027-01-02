@@ -1,0 +1,1 @@
+../../choosing-next-issue/scripts/judge.ts
